@@ -1,0 +1,295 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const S = { mods: [], key: null, tab: "sprites", mod: null, assets: [], filter: "", size: 96, only: false, job: null, lines: [], jobOpen: false, rel: {}, sig: "" };
+
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k in e && k !== "list") e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(3)) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
+  return e;
+}
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text; $("toast").className = "on";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").className = "", Math.min(9000, 2500 + text.length * 40));
+}
+async function api(path, args, body) {
+  const url = "/api/" + path + "?" + new URLSearchParams(args || {});
+  let r;
+  try {
+    r = await fetch(url, body === undefined ? {} : { method: "POST", headers: { "X-Mod-Manager": "1" }, body: JSON.stringify(body) });
+  } catch { throw new Error("The manager isn't running. Start it again with start.bat."); }
+  const out = await r.json();
+  if (!r.ok) throw new Error(out.error);
+  return out;
+}
+const get = (path, args) => api(path, { mod: S.key, ...args });
+const post = (path, body) => api(path, {}, { mod: S.key, ...body });
+const act = fn => async ev => {
+  const b = ev && ev.currentTarget;
+  if (b && b.tagName === "BUTTON") b.disabled = true;
+  try { await fn(ev); } catch (e) { toast(e.message); } finally { if (b && b.tagName === "BUTTON") b.disabled = false; }
+};
+const count = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+
+function picture(id, hash, cls) {
+  const box = h("div", { class: "pic " + (cls || "") });
+  if (!id.endsWith(".png")) { box.append(h("span", { class: "kind" }, id.split(".").pop())); return box; }
+  const img = h("img", { alt: "", loading: "lazy" });
+  img.onload = () => { if (img.naturalHeight > img.naturalWidth && img.naturalHeight % img.naturalWidth === 0) img.className = "strip"; };
+  img.src = "/api/picture?" + new URLSearchParams({ mod: S.key, id, hash: hash || "" });
+  box.append(img);
+  return box;
+}
+
+// ---- side ------------------------------------------------------------------------------------------------------
+async function loadMods() {
+  const r = await api("mods");
+  S.mods = r.mods; S.data = r.data; S.keys = r.keys; S.stale = r.stale;
+  drawSide();
+}
+function drawSide() {
+  $("side").replaceChildren(h("div", { class: "title" }, "Mod manager"),
+    ...S.mods.map(m => h("button", { class: "mod", "aria-current": String(m.key === S.key), onclick: act(() => pick(m.key)) },
+      h("span", {}, m.name, m.found ? null : h("span", { class: "bad" }, " (folder not found)")),
+      m.changes ? h("span", { class: "count", title: count(m.changes, "changed file") + ", not exported" }, m.changes) : null)),
+    h("button", { class: "add", onclick: () => { S.key = null; S.mod = null; drawSide(); draw(); } }, "Add a mod folder"));
+}
+async function pick(key, tab) {
+  S.key = key; S.tab = tab || S.tab; S.filter = ""; S.only = false;
+  localStorage.setItem("mod", key);
+  S.mod = await get("mod");
+  S.assets = S.mod.imported ? (await get("assets")).assets : [];
+  S.rel = { steps: { update: true, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "" };
+  $("drawer").hidden = true;
+  drawSide(); await draw();
+}
+
+// ---- pages -----------------------------------------------------------------------------------------------------
+const TABS = { sprites: "Sprites", changes: "Changes", release: "Release", settings: "Settings" };
+async function draw() {
+  const m = $("main");
+  if (!S.key) return m.replaceChildren(...addPage());
+  const head = h("div", { class: "top" }, h("h1", {}, S.mod.profile.name),
+    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) =>
+      h("button", { role: "tab", "aria-selected": String(S.tab === k), onclick: act(async () => { S.tab = k; await draw(); }) },
+        t + (k === "changes" && changed().length ? " (" + changed().length + ")" : "")))));
+  const stale = S.stale ? h("div", { class: "note" }, "The manager was updated while running. Close its window and run start.bat again.") : null;
+  const body = !S.mod.imported && (S.tab === "sprites" || S.tab === "changes") ? importPage()
+    : await { sprites: spritesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
+  m.replaceChildren(...[head, stale, ...[body].flat(3)].filter(Boolean));
+}
+const changed = () => S.assets.filter(a => a.change);
+
+function addPage() {
+  const path = h("input", { type: "text", placeholder: "Folder path", size: 60, "aria-label": "Folder path" });
+  const add = act(async () => { const r = await post("add", { path: path.value }); await loadMods(); await pick(r.key, "sprites"); });
+  return [h("h1", {}, "Add a mod folder"),
+    h("p", {}, "Pick the folder that holds the mod: either one folder per Minecraft version (1.20.1, 1.21.1, ...) with a project per loader inside, or a single Gradle project. Versions, loaders and the mod id are worked out from it."),
+    h("div", { class: "bar" }, path, h("button", { onclick: act(async () => { const r = await post("browse", {}); if (r.path) path.value = r.path; }) }, "Browse"),
+      h("button", { class: "main", onclick: add }, "Add")),
+    S.data ? h("p", { class: "dim" }, "Settings, art and history are kept in ", h("code", {}, S.data)) : null];
+}
+function importPage() {
+  return [h("p", {}, "The manager keeps its own copy of this mod's art. You edit that copy, and Export puts it into every version. Nothing in the mod's folders changes until you export."),
+    h("button", { class: "main", onclick: act(async () => { await post("import", {}); openJob(); }) }, "Make the copy")];
+}
+
+function spritesPage() {
+  const list = h("div");
+  const fill = () => {
+    const words = S.filter.toLowerCase().split(/\s+/).filter(Boolean), groups = new Map();
+    for (const a of S.assets) {
+      if (S.only && !a.change) continue;
+      if (!words.every(w => a.id.toLowerCase().includes(w))) continue;
+      const g = a.id.slice(0, a.id.lastIndexOf("/"));
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(a);
+    }
+    list.replaceChildren(...[...groups].flatMap(([g, as]) => [h("div", { class: "group" }, g + "  " + as.length), h("div", { class: "grid" }, as.map(tile))]));
+    if (!groups.size) list.append(h("p", { class: "dim" }, S.only ? "Nothing has changed since the last export." : "No file matches."));
+    list.style.setProperty("--size", S.size + "px");
+  };
+  fill();
+  const n = changed().length;
+  return [h("div", { class: "bar" },
+    h("input", { type: "search", placeholder: "Find", value: S.filter, "aria-label": "Find", oninput: e => { S.filter = e.target.value; fill(); } }),
+    h("label", { class: "tick" }, h("input", { type: "checkbox", checked: S.only, onchange: e => { S.only = e.target.checked; fill(); } }), "Changed only"),
+    h("label", { class: "tick" }, "Size", h("input", { type: "range", min: 64, max: 220, value: S.size, oninput: e => { S.size = +e.target.value; localStorage.setItem("size", S.size); list.style.setProperty("--size", S.size + "px"); } })),
+    h("span", { class: "grow" }),
+    h("button", { onclick: act(async () => { await post("import", {}); openJob(); }), title: "Looks for art that was added to the mod's folders" }, "Look for new art"),
+    h("button", { class: n ? "main" : "", onclick: act(exportNow) }, n ? "Export " + count(n, "change") : "Export")), list];
+}
+async function exportNow() { await post("run", { steps: ["export"] }); openJob(); }
+function tile(a) {
+  const name = a.id.slice(a.id.lastIndexOf("/") + 1);
+  return h("div", { class: "tile" + (a.change ? " changed" : "") },
+    h("button", { class: "open", title: a.id + "\nOpen its folder", onclick: act(() => post("open", { id: a.id })) },
+      picture(a.id, a.hash), h("span", { class: "name" }, name.replace(/\.png$/, ""))),
+    h("button", { class: "more", "aria-label": "History of " + name, onclick: act(() => showHistory(a.id)) }, "History"));
+}
+
+async function showHistory(id) {
+  const r = await get("history", { id }), a = S.assets.find(x => x.id === id) || { hash: "" }, d = $("drawer");
+  const names = new Map();
+  for (const [t, n] of Object.entries(r.places)) names.set(n, [...(names.get(n) || []), t]);
+  d.replaceChildren(...[h("div", { class: "bar" }, h("strong", { class: "grow" }, id.split("/").pop()), h("button", { onclick: () => d.hidden = true }, "Close")),
+    picture(id, a.hash, "big"),
+    h("button", { onclick: act(() => post("open", { id })) }, "Open its folder"),
+    h("h2", {}, "Versions"),
+    r.versions.map(v => h("div", { class: "old" }, picture(id, v.hash), h("span", {}, v.when, v.hash === a.hash ? h("span", { class: "good" }, " (now)") : null),
+      v.hash === a.hash ? null : h("button", { onclick: act(async () => { await post("restore", { id, hash: v.hash }); await refresh(true); await showHistory(id); toast("Restored. Export to put it into the mod."); }) }, "Restore"))),
+    h("h2", {}, "Goes to"),
+    names.size ? [...names].map(([n, ts]) => h("div", {}, h("code", {}, n), n === id ? null : h("button", { class: "link", title: "Make this its own sprite", onclick: act(async () => { await post("split", { id, name: n }); await refresh(true); await showHistory(id); }) }, "Separate"),
+      h("p", { class: "dim" }, ts.join(", ")))) : h("p", { class: "dim" }, "Nowhere yet. The first export finds the versions that have this folder.")].flat(3));
+  d.hidden = false;
+}
+
+async function changesPage() {
+  const r = await get("changes", { outside: 1 });
+  const out = [];
+  if (r.outside.length) out.push(h("h2", {}, "Changed outside the manager"),
+    h("p", {}, "These were changed in the mod's own folders or came in with an update from GitHub. Choose one for each before exporting. Both stay in the history."),
+    r.outside.length > 1 ? h("div", { class: "bar" }, [["Keep all mine", false], ["Take all theirs", true]].map(([t, take]) => h("button", { onclick: act(async () => {
+      for (const o of r.outside) await post("settle", { id: o.id, hash: o.hash, take }); await refresh(true);
+    }) }, t))) : null,
+    r.outside.map(o => h("div", { class: "change" }, picture(o.id, (S.assets.find(a => a.id === o.id) || {}).hash), h("span", { class: "arrow" }, "or"), picture(o.id, o.hash.slice(0, 12)),
+      h("div", { class: "id" }, h("code", {}, o.id), h("div", { class: "dim" }, "In " + o.targets.join(", "))),
+      h("div", { class: "bar" }, h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: false }); await refresh(true); }) }, "Keep mine"),
+        h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: true }); await refresh(true); }) }, "Take theirs")))));
+  out.push(h("div", { class: "bar" }, h("h2", { class: "grow" }, "Not exported yet"), h("button", { class: "main", disabled: !r.changes.length, onclick: act(exportNow) }, "Export")));
+  if (!r.changes.length) out.push(h("p", { class: "dim" }, "Nothing. Save a sprite and it shows up here."));
+  const what = { changed: c => "Goes to " + count(c.places, "place"), "new": () => "New: goes to every version that has this folder", missing: () => "The file is gone from the art folder. The mod still has it." };
+  out.push(r.changes.map(c => h("div", { class: "change" }, c.before ? picture(c.id, c.before) : h("div", { class: "pic" }, h("span", { class: "kind" }, "new")), h("span", { class: "arrow" }, "→"),
+    c.hash ? picture(c.id, c.hash) : h("div", { class: "pic" }, h("span", { class: "kind" }, "gone")),
+    h("div", { class: "id" }, h("code", {}, c.id), h("div", { class: "dim" }, what[c.kind](c))),
+    h("div", { class: "bar" }, c.hash ? h("button", { onclick: act(() => post("open", { id: c.id })) }, "Open folder") : null,
+      c.before ? h("button", { onclick: act(async () => { await post("restore", { id: c.id, hash: c.before }); await refresh(true); }) }, "Put back") : null))));
+  return out;
+}
+
+async function releasePage() {
+  const R = S.rel, all = S.mod.builds.map(b => b.version);
+  const tick = (obj, k, text, title) => h("label", { class: "tick", title }, h("input", { type: "checkbox", checked: obj[k], onchange: e => { obj[k] = e.target.checked; } }), text);
+  const step = (k, name, text, ...inside) => h("div", { class: "step" },
+    h("input", { type: "checkbox", id: "s-" + k, checked: R.steps[k], onchange: e => { R.steps[k] = e.target.checked; } }),
+    h("div", {}, h("label", { htmlFor: "s-" + k }, h("strong", {}, name), h("span", { class: "dim" }, text)), inside.length ? h("div", { class: "in" }, inside) : null));
+  const log = h("textarea", { rows: 4, value: S.mod.changelog, "aria-label": "Changelog", onchange: act(async e => { await post("changelog", { text: e.target.value }); S.mod.changelog = e.target.value; toast("Changelog saved"); }) });
+  const what = h("div");
+  const run = act(async () => {
+    const steps = Object.keys(R.steps).filter(k => R.steps[k]);
+    if (!steps.length) throw new Error("Tick at least one step");
+    await post("run", { ...R, steps, versions: R.versions });
+    openJob();
+  });
+  return [
+    h("div", { class: "bar" }, h("button", { class: "main", onclick: run }, "Run the ticked steps"),
+      h("details", {}, h("summary", {}, "Versions: ", h("span", { id: "vs" }, R.versions ? R.versions.join(", ") : "all")),
+        h("div", { class: "bar" }, S.mod.builds.map(b => h("label", { class: "tick", title: b.loaders.join(", ") }, h("input", { type: "checkbox", checked: !R.versions || R.versions.includes(b.version), onchange: e => {
+          const set = new Set(R.versions || all); e.target.checked ? set.add(b.version) : set.delete(b.version);
+          R.versions = set.size === all.length || !set.size ? null : all.filter(v => set.has(v)); $("vs").textContent = R.versions ? R.versions.join(", ") : "all";
+        } }), b.version))))),
+    h("div", { class: "steps" },
+    step("update", "1. Update", "Get the newest code from GitHub.", tick(R, "get_new", "Also get Minecraft versions that aren't on this PC yet")),
+    step("export", "2. Export", "Put your sprites into every version."),
+    step("build", "3. Build", "Make the jars on this PC, newest version first. It stops at the first failure and writes a report for the chat.",
+      S.mod.has_tests ? tick(R, "tests", "Run the mod's tests too (slower)") : null, S.mod.profile.install ? tick(R, "install", "Put the jar in the game") : null),
+    step("commit", "4. Commit and push", "Send sprites and code changes to GitHub.",
+      h("input", { type: "text", placeholder: "What changed", value: R.message, "aria-label": "What changed", oninput: e => { R.message = e.target.value; } }),
+      tick(R, "ci", "Also build on GitHub", "Off: the push says [skip ci], so GitHub doesn't build it"), tick(R, "include_new", "Include new files that aren't art"),
+      h("button", { class: "link", onclick: act(async () => {
+        const r = await get("commit");
+        what.replaceChildren(h("table", {}, h("tr", {}, ["Version", "Art", "Other changes", "New files", "Always left out"].map(t => h("th", {}, t))),
+          r.rows.map(x => h("tr", {}, h("td", {}, x.label), h("td", {}, x.art.length), h("td", {}, x.code.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.new.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.refused.map(f => h("div", { class: "mono" }, f)))))));
+      }) }, "See what would go")), what,
+    step("upload", "5. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.", log))];
+}
+
+function planView(next) {
+  const plan = next.plan, up = plan.jobs.filter(j => j.modrinth || j.curseforge);
+  const keyBox = site => S.keys[site] ? h("span", { class: "good" }, "Key is set") : h("input", { type: "password", placeholder: site + " key (kept until you close the manager)", size: 44, "aria-label": site + " key", autocomplete: "off",
+    onchange: act(async e => { await post("key", { site, value: e.target.value }); await loadMods(); toast("Key set for this session"); }) });
+  const sites = { modrinth: up.some(j => j.modrinth), curseforge: up.some(j => j.curseforge) };
+  const channel = h("select", { "aria-label": "Release type" }, ["release", "beta", "alpha"].map(c => h("option", {}, c)));
+  return h("div", {}, h("h2", {}, "Upload plan"), plan.notes.map(n => h("div", { class: "note" }, n)),
+    up.length ? [h("table", {}, h("tr", {}, ["Jar", "Minecraft", "Needs", "Goes to"].map(t => h("th", {}, t))),
+      up.map(j => h("tr", {}, h("td", { class: "mono" }, j.file), h("td", {}, j.minecraft.join(", ")), h("td", {}, j.needs.map(n => n.modrinth || n.curseforge).join(", ")), h("td", {}, [j.modrinth && "Modrinth", j.curseforge && "CurseForge"].filter(Boolean).join(", "))))),
+    h("h2", {}, "Changelog"), h("pre", {}, plan.changelog || "(empty)"),
+    Object.keys(sites).filter(s => sites[s]).map(s => h("div", { class: "bar" }, h("label", { class: "tick" }, h("input", { type: "checkbox", checked: true, onchange: e => { sites[s] = e.target.checked; } }), s === "modrinth" ? "Modrinth" : "CurseForge"), keyBox(s))),
+    h("div", { class: "bar" }, channel, h("button", { class: "main", onclick: act(async () => {
+      await api("upload", {}, { mod: next.mod, plan: plan.id, sites: Object.keys(sites).filter(s => sites[s]), channel: channel.value }); openJob();
+    }) }, "Upload " + count(up.length, "jar")))] : h("p", {}, "Every jar is already up."));
+}
+
+function settingsPage() {
+  const p = structuredClone(S.mod.profile), up = p.upload = p.upload || {};
+  const f = (obj, k, label, hint) => [h("label", { htmlFor: "f-" + k }, label), h("input", { type: "text", id: "f-" + k, value: obj[k] || "", placeholder: hint || "", oninput: e => { obj[k] = e.target.value.trim(); raw.value = JSON.stringify(p, null, 2); } })];
+  const raw = h("textarea", { rows: 18, class: "mono", spellcheck: false, value: JSON.stringify(p, null, 2), "aria-label": "All settings" });
+  return [h("div", { class: "fields" }, f(p, "name", "Name"), f(p, "path", "Folder"), f(p, "mod_id", "Mod id"), f(up, "modrinth", "Modrinth project id"), f(up, "curseforge", "CurseForge project id")),
+    h("h2", {}, "All settings"), h("p", { class: "dim" }, "The README explains each one. This file stays on your PC."), raw,
+    h("div", { class: "bar" }, h("button", { class: "main", onclick: act(async () => {
+      let v; try { v = JSON.parse(raw.value); } catch (e) { throw new Error("That isn't valid JSON: " + e.message); }
+      await post("profile", { profile: v }); await loadMods(); await pick(S.key, "settings"); toast("Saved");
+    }) }, "Save"))];
+}
+
+// ---- job -------------------------------------------------------------------------------------------------------
+function openJob() { S.jobOpen = true; S.lines = []; S.job = null; pollJob(); }
+async function pollJob() {
+  const was = S.job && S.job.state;
+  const j = await api("job", { since: S.lines.length });
+  if (j.state === "none") return;
+  if (S.job && j.count < S.lines.length) S.lines = [];
+  S.lines.push(...j.lines); S.job = j;
+  drawJob();
+  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; await pick(S.key, t); S.rel = rel; await draw(); } if (j.next) showPlan(); }
+}
+function showPlan() { $("main").replaceChildren(h("div", { class: "top" }, h("h1", {}, S.mods.find(m => m.key === S.job.next.mod).name), h("button", { onclick: act(draw) }, "Back")), planView(S.job.next)); }
+function drawJob() {
+  const j = S.job, box = $("job");
+  box.hidden = false;
+  const old = box.querySelector("pre"), stick = !old || old.scrollTop + old.clientHeight > old.scrollHeight - 40, at = old ? old.scrollTop : 0;
+  const words = { running: "Working: " + (j.step || ""), done: "Done", failed: "Failed", stopped: "Stopped" };
+  box.replaceChildren(h("div", { class: "bar" }, h("span", { class: "dot " + j.state }), h("strong", {}, j.title), h("span", {}, words[j.state]), j.error ? h("span", { class: "bad" }, j.error.split("\n")[0]) : null, h("span", { class: "grow" }),
+    j.report ? h("button", { class: "main", onclick: act(async () => { await copy(j.report); toast("Report copied. Paste it into the chat."); }) }, "Copy for chat") : null,
+    j.next ? h("button", { class: "main", onclick: showPlan }, "See the upload plan") : null,
+    j.state === "running" ? h("button", { onclick: act(() => post("cancel", {})) }, "Stop") : h("button", { onclick: () => { box.hidden = true; } }, "Close"),
+    h("button", { onclick: () => { S.jobOpen = !S.jobOpen; drawJob(); } }, S.jobOpen ? "Hide log" : "Show log")));
+  if (S.jobOpen) { const pre = h("pre", {}, S.lines.slice(-1500).join("\n")); box.append(pre); pre.scrollTop = stick ? pre.scrollHeight : at; }
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = h("textarea", { value: text }); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+}
+
+// ---- keeping up with saves -------------------------------------------------------------------------------------
+async function refresh(force) {
+  if (!S.key || !S.mod || !S.mod.imported) return;
+  const r = await get("assets"), sig = JSON.stringify(r.assets);
+  if (!force && sig === S.sig) return;
+  S.sig = sig; S.assets = r.assets;
+  const m = S.mods.find(x => x.key === S.key); if (m) m.changes = changed().length;
+  drawSide();
+  const typing = document.activeElement && document.activeElement.matches("input, textarea");
+  if ((S.tab === "sprites" || S.tab === "changes") && !typing && !$("main").querySelector("table")) { const at = $("main").scrollTop; await draw(); $("main").scrollTop = at; }
+}
+async function tickTock() {
+  try { if (!document.hidden) { if (S.job && S.job.state === "running") await pollJob(); else await refresh(false); } } catch (e) { toast(e.message); }
+  setTimeout(tickTock, S.job && S.job.state === "running" ? 700 : 2000);
+}
+(async () => {
+  S.size = +(localStorage.getItem("size") || 96);
+  try {
+    await loadMods();
+    const last = localStorage.getItem("mod"), first = S.mods.find(m => m.key === last) || S.mods[0];
+    if (first) await pick(first.key); else await draw();
+    S.jobOpen = false; await pollJob();
+  } catch (e) { toast(e.message); }
+  tickTock();
+})();

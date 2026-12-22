@@ -1,0 +1,397 @@
+"""Runs the whole thing on made-up mods, git remotes and upload sites. python -m unittest discover tests"""
+import http.client
+import http.server
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from manager import layout, pixels, publish, release, server, store  # noqa: E402
+from manager.art import Art  # noqa: E402
+
+RES = "src/main/resources/"
+os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                  GIT_COMMITTER_EMAIL="t@example.com")
+
+
+def png(color, size=4):
+    return pixels.encode(size, size, [color] * (size * size))
+
+
+RED, BLUE, GREEN, GREY = [png(c) for c in ((200, 0, 0, 255), (0, 0, 200, 255), (0, 200, 0, 255), (99, 99, 99, 255))]
+
+
+def put(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def sh(*a, cwd=None):
+    return subprocess.run(a, cwd=str(cwd) if cwd else None, check=True, capture_output=True).stdout.decode()
+
+
+GRADLEW = """#!/bin/sh
+echo "java $JAVA_HOME args $*"
+if [ -f break ]; then echo "src/Thing.java:3: error: cannot find symbol"; echo "FAILURE: Build failed"; exit 1; fi
+mkdir -p build/libs; cp made.jar build/libs/%s
+"""
+
+
+class Quiet:
+    def __init__(self):
+        self.lines, self.report, self.results = [], None, []
+    log = lambda self, l="": self.lines.append(str(l))
+    mark = lambda self: len(self.lines)
+    since = lambda self, n: self.lines[n:]
+    check = lambda self: None
+
+    def run(self, cmd, cwd, env=None, check=True):
+        r = subprocess.run(cmd, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.lines += r.stdout.decode().splitlines()
+        if check and r.returncode:
+            raise store.Problem("failed")
+        return r.returncode
+
+
+class ManagerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Path(self.tmp.name).resolve()
+        self.mod = self.t / "mods" / "Demo"
+        self.store = store.Store(self.t / "data")
+        jdks = self.t / "jdks"
+        for v in (17, 21, 25):
+            put(jdks / ("j%d" % v) / "release", 'JAVA_VERSION="%d.900.1"\n' % v)
+            put(jdks / ("j%d" % v) / "bin" / "javac", "")
+            put(jdks / ("j%d" % v) / "bin" / "javac.exe", "")
+        store.write_json(self.store.dir / "settings.json", {"java_folders": [str(jdks)]})
+        self.version("1.20.1", "forge", {"item/a.png": RED, "models/armor/x_layer_1.png": GREY, "item/v.png": GREEN})
+        self.version("1.21.11", "neoforge", {"item/a.png": RED, "entity/equipment/humanoid/x.png": GREY,
+                                             "item/v.png": BLUE})
+        self.profile = {"name": "Demo", "path": str(self.mod), "mod_id": "demo"}
+        self.store.save_profile("Demo", self.profile)
+        self.art = Art(self.store, "Demo")
+        self.job = Quiet()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def version(self, v, loader, files):
+        origin = self.t / "origin" / (v + ".git")
+        sh("git", "init", "-q", "--bare", str(origin))
+        d = self.mod / v
+        for l in (loader, "fabric"):
+            p = d / l
+            for rel, data in files.items():
+                put(p / RES / "assets/demo/textures" / rel, data)
+            put(p / "build.gradle", "")
+            put(p / "gradle.properties", "mod_version=1.2.0\nmod_id=demo\nminecraft_version=%s\n" % v)
+            put(p / "gradlew", GRADLEW % "demo-1.2.0.jar")
+            with zipfile.ZipFile(str(p / "made.jar"), "w") as z:
+                if l == "fabric":
+                    z.writestr("fabric.mod.json", json.dumps({"version": "1.2.0", "depends": {
+                        "minecraft": "~" + v, "fabric-api": "*", "helper": "*", "java": ">=17"}}))
+                else:
+                    z.writestr("META-INF/mods.toml", '[[dependencies.demo]]\nmodId="minecraft"\nmandatory=true\n'
+                                                     'versionRange="[%s]"\n[[dependencies.demo]]\nmodId="helper"\n'
+                                                     'mandatory=true\n' % v)
+        put(d / ".gitignore", "build/\n")
+        sh("git", "init", "-q", "-b", "mc/" + v, cwd=d)
+        sh("git", "add", "-A", cwd=d)
+        sh("git", "commit", "-qm", "start", cwd=d)
+        sh("git", "remote", "add", "origin", str(origin), cwd=d)
+        sh("git", "push", "-q", "-u", "origin", "HEAD", cwd=d)
+
+    def tex(self, v, loader, rel):
+        return self.mod / v / loader / RES / "assets/demo/textures" / rel
+
+    def edit(self, aid, data, art=None):
+        f = (art or self.art).master / aid
+        put(f, data)
+        os.utime(str(f), (time.time() - 5, time.time() - 5 + len(data) % 3))
+
+    def elsewhere(self, v, rel, data, message="theirs"):
+        """Someone else pushes a change."""
+        d = self.t / "other" / v
+        if not d.exists():
+            sh("git", "clone", "-q", "-b", "mc/" + v, str(self.t / "origin" / (v + ".git")), str(d))
+        sh("git", "pull", "-q", cwd=d)
+        put(d / rel, data)
+        sh("git", "add", "-A", cwd=d)
+        sh("git", "commit", "-qm", message, cwd=d)
+        sh("git", "push", "-q", cwd=d)
+
+    # ---- layout ----
+    def test_detect(self):
+        p, rs = layout.detect(self.mod)
+        self.assertEqual((p["mod_id"], [v for v, _ in rs]), ("demo", ["1.20.1", "1.21.11"]))
+
+    def test_java(self):
+        for v, j in {"1.18.2": 17, "1.20.4": 17, "1.20.5": 21, "1.21.11": 21, "26.1": 25, "1.17.1": 16}.items():
+            self.assertEqual(release.java_for({}, v, "fabric"), j, v)
+        self.assertEqual(release.java_for({"java": {"1.21.11/fabric": 25}}, "1.21.11", "fabric"), 25)
+
+    # ---- art ----
+    def test_import_links_and_variants(self):
+        r = self.art.import_art(lambda *_: None)
+        a = self.art.state["assets"]
+        armor = a["textures/entity/equipment/humanoid/x.png"]["places"]
+        self.assertEqual(armor["1.20.1/forge"], "textures/models/armor/x_layer_1.png")
+        self.assertEqual(len(armor), 4)
+        self.assertEqual(r["variants"], 1)
+        self.assertEqual(len(a["textures/item/v.png"]["places"]), 2)
+        self.assertEqual(len(a["only-1.20.1/textures/item/v.png"]["places"]), 2)
+        self.assertEqual(self.art.look(), [])
+        self.assertEqual(self.art.outside(), {})
+        self.assertEqual(self.art.export(lambda *_: None), 0)
+        self.assertEqual(self.art.import_art(lambda *_: None)["added"], 0)
+
+    def test_edit_export_restore(self):
+        self.art.import_art(lambda *_: None)
+        self.edit("textures/entity/equipment/humanoid/x.png", BLUE)
+        self.edit("textures/item/new.png", GREEN)
+        self.edit("textures/item/a.xcf", b"work file")
+        self.edit("textures/item/a.png", RED[:-6])   # half saved
+        self.assertEqual([(c["id"], c["kind"]) for c in self.art.look()],
+                         [("textures/entity/equipment/humanoid/x.png", "changed"), ("textures/item/new.png", "new")])
+        self.assertEqual(self.tex("1.20.1", "forge", "models/armor/x_layer_1.png").read_bytes(), GREY)
+        self.edit("textures/item/a.png", RED)
+        self.art.export(lambda *_: None)
+        self.assertEqual(self.tex("1.20.1", "forge", "models/armor/x_layer_1.png").read_bytes(), BLUE)
+        self.assertEqual(self.tex("1.21.11", "fabric", "entity/equipment/humanoid/x.png").read_bytes(), BLUE)
+        self.assertEqual(self.tex("1.20.1", "fabric", "item/new.png").read_bytes(), GREEN)
+        self.assertFalse(self.tex("1.20.1", "fabric", "item/a.xcf").exists())
+        self.assertEqual(self.art.look(), [])
+        old = self.art.versions("textures/entity/equipment/humanoid/x.png")
+        self.assertEqual(len(old), 2)
+        first = [v for v in old if self.art.old("textures/entity/equipment/humanoid/x.png", v["hash"]) == GREY]
+        self.art.restore("textures/entity/equipment/humanoid/x.png", first[0]["hash"])
+        self.assertEqual((self.art.master / "textures/entity/equipment/humanoid/x.png").read_bytes(), GREY)
+
+    def test_folder_beside_versions(self):
+        put(self.mod / "textures/item/a.png", BLUE)   # drawn over every version by an older script
+        self.art.import_art(lambda *_: None)
+        self.assertEqual((self.art.master / "textures/item/a.png").read_bytes(), BLUE)
+        self.art.export(lambda *_: None)
+        self.assertEqual(self.tex("1.20.1", "forge", "item/a.png").read_bytes(), BLUE)
+        self.edit("textures/item/a.png", GREEN)
+        self.art.export(lambda *_: None)
+        self.assertEqual((self.mod / "textures/item/a.png").read_bytes(), GREEN)
+
+    def test_outside_edit_is_not_overwritten(self):
+        self.art.import_art(lambda *_: None)
+        put(self.tex("1.20.1", "forge", "item/a.png"), GREEN)
+        self.edit("textures/item/a.png", BLUE)
+        with self.assertRaises(store.Problem):
+            self.art.export(lambda *_: None)
+        (h, ts), = self.art.outside()["textures/item/a.png"].items()
+        self.assertEqual(ts, ["1.20.1/forge"])
+        self.art.settle("textures/item/a.png", h, True)
+        self.art.export(lambda *_: None)
+        self.assertEqual(self.tex("1.21.11", "fabric", "item/a.png").read_bytes(), GREEN)
+
+    def test_shine(self):
+        self.profile["shine"] = [{"match": ["textures/item/a.png"], "output": "{name}_glow_{n}", "still": "{name}_glow",
+                                  "frames": 3, "overlay": True, "cut": 0, "colors": ["#ffffff"] * 3}]
+        self.store.save_profile("Demo", self.profile)
+        put(self.tex("1.20.1", "forge", "item/a_glow_0.png"), GREY)
+        self.art.import_art(lambda *_: None)
+        self.assertNotIn("textures/item/a_glow_0.png", self.art.state["assets"])
+        self.edit("textures/item/a.png", BLUE)
+        self.art.export(lambda *_: None)
+        self.assertTrue(self.tex("1.21.11", "neoforge", "item/a_glow_2.png").is_file())
+        self.assertNotEqual(self.tex("1.20.1", "forge", "item/a_glow_0.png").read_bytes(), GREY)
+
+    def test_split(self):
+        self.art.import_art(lambda *_: None)
+        self.art.split("textures/entity/equipment/humanoid/x.png", "textures/models/armor/x_layer_1.png")
+        self.edit("textures/entity/equipment/humanoid/x.png", BLUE)
+        self.art.export(lambda *_: None)
+        self.assertEqual(self.tex("1.20.1", "forge", "models/armor/x_layer_1.png").read_bytes(), GREY)
+
+    def test_paths_stay_inside(self):
+        for bad in ("../x.png", "a/../../x.png", "/etc/x.png", "C:/x.png", "a\\b.png", ""):
+            with self.assertRaises(store.Problem):
+                self.art.check(bad)
+        with self.assertRaises(store.Problem):
+            self.store.mod_dir("../x")
+        with self.assertRaises(store.Problem):
+            store.Store(store.REPO / "data")
+
+    # ---- git ----
+    def test_update_commit_push(self):
+        self.art.import_art(lambda *_: None)
+        self.edit("textures/item/a.png", BLUE)
+        self.art.export(lambda *_: None)
+        path = "fabric/" + RES + "assets/demo/textures/item/a.png"
+        self.elsewhere("1.20.1", path, GREEN)
+        self.elsewhere("1.21.11", "fabric/src/New.java", b"class New {}")
+        release.update(self.art, self.job)
+        self.assertEqual(self.tex("1.21.11", "fabric", "item/a.png").read_bytes(), BLUE)   # not touched
+        self.assertEqual(list(self.art.outside()), ["textures/item/a.png"])
+        h, = self.art.outside()["textures/item/a.png"]
+        self.art.settle("textures/item/a.png", h, False)
+        self.art.export(lambda *_: None)
+        self.assertEqual(self.tex("1.20.1", "fabric", "item/a.png").read_bytes(), BLUE)
+        put(self.mod / "1.20.1/fabric/libs/other.jar", b"x")
+        put(self.mod / "1.20.1/notes.txt", b"x")
+        put(self.mod / "1.20.1/oops.txt", b"mrp_" + b"a" * 40)
+        plan = {r["label"]: r for r in release.commit_plan(self.art)}
+        self.assertEqual((len(plan["1.20.1"]["art"]), plan["1.20.1"]["new"]), (2, ["notes.txt"]))
+        self.assertEqual(sorted(plan["1.20.1"]["refused"]), ["fabric/libs/other.jar", "oops.txt"])
+        release.commit(self.art, self.job, "New sprite", include_new=True)
+        origin = self.t / "origin/1.20.1.git"
+        self.assertIn("[skip ci]", sh("git", "--git-dir", str(origin), "log", "-1", "--format=%B", "mc/1.20.1"))
+        names = sh("git", "--git-dir", str(origin), "ls-tree", "-r", "--name-only", "mc/1.20.1")
+        self.assertIn("notes.txt", names)
+        self.assertNotIn("oops", names)
+        self.assertNotIn("other.jar", names)
+        release.commit(self.art, self.job, "again")
+        self.assertIn("1.21.11: nothing to commit", self.job.lines)
+
+    def test_update_refuses_local_code_clash(self):
+        self.art.import_art(lambda *_: None)
+        self.elsewhere("1.20.1", "forge/build.gradle", b"// theirs")
+        put(self.mod / "1.20.1/forge/build.gradle", b"// mine")
+        with self.assertRaises(store.Problem):
+            release.update(self.art, self.job)
+        self.assertEqual((self.mod / "1.20.1/forge/build.gradle").read_bytes(), b"// mine")
+
+    def test_extra_branch(self):
+        self.elsewhere("1.20.1", "x.txt", b"x")
+        d = self.t / "other/1.20.1"
+        sh("git", "checkout", "-qb", "source", cwd=d)
+        put(d / "common/assets/demo/textures/item/a.png", RED)
+        sh("git", "add", "-A", cwd=d)
+        sh("git", "commit", "-qm", "s", cwd=d)
+        sh("git", "push", "-qu", "origin", "source", cwd=d)
+        self.profile["extra_branches"] = [{"branch": "source"}]
+        self.store.save_profile("Demo", self.profile)
+        release.update(self.art, self.job)
+        self.art.import_art(lambda *_: None)
+        self.edit("textures/item/a.png", BLUE)
+        self.art.export(lambda *_: None)
+        release.commit(self.art, self.job, "sprite")
+        self.assertEqual(subprocess.run(["git", "--git-dir", str(self.t / "origin/1.20.1.git"), "show",
+                         "source:common/assets/demo/textures/item/a.png"], capture_output=True).stdout, BLUE)
+
+    # ---- build ----
+    @unittest.skipIf(sys.platform == "win32", "uses a shell script as gradlew")
+    def test_build(self):
+        put(self.mod / "jars/demo-fabric-1.20.1-1.1.0.jar", b"old name")
+        game = self.t / "game/minecraft/mods"
+        put(game / "demo-0.9.jar", b"old")
+        self.profile["install"] = [{"version": "1.20.1", "loader": "forge", "mods_folder": str(game), "replaces": ["demo-*.jar"]}]
+        self.store.save_profile("Demo", self.profile)
+        release.build(self.store, self.art, self.job)
+        self.assertEqual(sorted(f.name for f in (self.mod / "jars").glob("*.jar")), [
+            "demo-fabric-mc1.20.1-1.2.0.jar", "demo-fabric-mc1.21.11-1.2.0.jar",
+            "demo-forge-mc1.20.1-1.2.0.jar", "demo-neoforge-mc1.21.11-1.2.0.jar"])
+        self.assertTrue((self.mod / "jars/old/demo-fabric-1.20.1-1.1.0.jar").is_file())
+        self.assertEqual([f.name for f in game.iterdir()], ["demo-forge-mc1.20.1-1.2.0.jar"])
+        self.assertTrue(any("j17" in l for l in self.job.lines) and any("j21" in l for l in self.job.lines))
+        put(self.mod / "1.21.11/fabric/break", b"")
+        with self.assertRaises(store.Problem):
+            release.build(self.store, self.art, self.job)
+        self.assertIn("cannot find symbol", self.job.report)
+
+    # ---- upload ----
+    def test_ranges(self):
+        for v, spec, ok in (("1.19.2", ">=1.19 <1.19.3", True), ("1.19.3", ">=1.19 <1.19.3", False), ("1.21.4", "~1.21.4", True),
+                            ("1.22", "~1.21.4", False), ("1.20.6", "1.20.x", True), ("1.2", "1.20.x", False)):
+            self.assertEqual(publish.in_fabric(v, spec), ok, (v, spec))
+        for v, spec, ok in (("1.19.2", "[1.19,1.19.3)", True), ("1.19.3", "[1.19,1.19.3)", False), ("1.20.4", "[1.20.4]", True),
+                            ("1.21.1", "[1.21,)", True), ("1.20", "1.20.1", False)):
+            self.assertEqual(publish.in_maven(v, spec), ok, (v, spec))
+        self.assertTrue(publish.in_name("26.1.2", "26.1"))
+        self.assertFalse(publish.in_name("1.20.2", "1.20-1.20.1"))
+
+    @unittest.skipIf(sys.platform == "win32", "uses a shell script as gradlew")
+    def test_upload(self):
+        sent = []
+
+        class Site(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                out = {"/tag/game_version": [{"version": v, "version_type": "release"} for v in ("1.20.1", "1.21.11", "26.4-rc-2")],
+                       "/project/PROJ/version": [{"files": [{"filename": "demo-forge-mc1.20.1-1.2.0.jar"}]}],
+                       "/project/helper": {"id": "HELP"}, "/project/fabric-api": {"id": "FAPI"},
+                       "/game/version-types": [{"id": 1, "slug": "minecraft-1-20"}, {"id": 2, "slug": "modloader"}, {"id": 3, "slug": "environment"}],
+                       "/game/versions": [{"id": 11, "name": "1.20.1", "gameVersionTypeID": 1}, {"id": 12, "name": "1.21.11", "gameVersionTypeID": 1},
+                                          {"id": 21, "name": "Fabric", "gameVersionTypeID": 2}, {"id": 22, "name": "Forge", "gameVersionTypeID": 2},
+                                          {"id": 23, "name": "NeoForge", "gameVersionTypeID": 2}, {"id": 31, "name": "Client", "gameVersionTypeID": 3}]}[self.path]
+                self.answer(out)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                sent.append((self.path, self.headers.get("Authorization") or self.headers.get("X-Api-Token"),
+                             json.loads(re.search(rb"\r\n\r\n(\{.*?\})\r\n--", body, re.S).group(1)), re.search(rb'filename="([^"]+)"', body).group(1).decode()))
+                self.answer({"id": 1})
+
+            def answer(self, v):
+                b = json.dumps(v).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        publish.MODRINTH = publish.CURSEFORGE = "http://127.0.0.1:%d" % web.server_port
+        try:
+            self.profile["upload"] = {"modrinth": "PROJ", "curseforge": "77", "pages": {"helper": "helper"}}
+            self.store.save_profile("Demo", self.profile)
+            release.build(self.store, self.art, self.job)
+            put(self.mod / "jars/changelog.md", b"- Better")
+            plan = publish.plan(self.profile)
+            self.assertEqual(len(plan["jobs"]), 4)
+            with self.assertRaises(store.Problem):
+                publish.upload(self.profile, plan, self.job, ["modrinth"])
+            self.assertEqual(sent, [])
+            publish.set_key("modrinth", "m" * 30)
+            publish.set_key("curseforge", "c" * 30)
+            publish.time = type("T", (), {"sleep": staticmethod(lambda s: None)})
+            publish.upload(self.profile, plan, self.job, ["modrinth", "curseforge"])
+            self.assertEqual(len(sent), 7)
+            self.assertNotIn("m" * 30, "\n".join(self.job.lines))
+            fabric = next(s for s in sent if s[0] == "/version" and "fabric-mc1.20.1" in s[3])
+            self.assertEqual({d["project_id"] for d in fabric[2]["dependencies"]}, {"FAPI", "HELP"})
+            cf = next(s for s in sent if "upload-file" in s[0] and "forge-mc1.20.1" in s[3])
+            self.assertEqual((cf[1], cf[2]["gameVersions"]), ("c" * 30, [11, 22, 31]))
+            self.assertFalse(any(j["curseforge"] for j in publish.plan(self.profile)["jobs"]))
+        finally:
+            web.shutdown()
+            web.server_close()
+            publish.KEYS.clear()
+
+    # ---- server ----
+    def test_other_websites_are_refused(self):
+        server.Handler.app = server.App(self.store)
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+
+        def ask(method, path, headers):
+            c = http.client.HTTPConnection("127.0.0.1", web.server_port)
+            c.request(method, path, b"{}" if method == "POST" else None, headers)
+            return c.getresponse().status
+        self.assertEqual(ask("GET", "/api/mods", {}), 200)
+        self.assertEqual(ask("GET", "/api/mods", {"Host": "evil.example"}), 403)
+        self.assertEqual(ask("POST", "/api/cancel", {}), 403)
+        self.assertEqual(ask("POST", "/api/cancel", {"X-Mod-Manager": "1"}), 200)
+        self.assertEqual(ask("GET", "/../manager/store.py", {}), 404)
+        web.shutdown()
+        web.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

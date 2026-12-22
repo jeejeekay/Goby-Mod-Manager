@@ -1,0 +1,14 @@
+# This repository is public. Settings, art, history, logs and keys belong in the data folder, which is
+# always outside this one. These lines are only a second net.
+__pycache__/
+*.pyc
+/data/
+/ModManagerData/
+settings.json
+mod.json
+state.json
+*.log
+*.jar
+.env*
+*token*
+*.key

@@ -1,0 +1,452 @@
+"""Update from git, build on this PC, commit and push."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import layout
+from .art import blob, read
+from .store import Problem, quiet_flags, write_bytes
+
+JAR = re.compile(r"^(?P<mod>.+?)-(?P<loader>fabric|forge|neoforge|quilt)-(?P<mc>mc[0-9.]+(?:-[0-9.]+)?|[0-9.]+)"
+                 r"-(?P<ver>[0-9][^-]*)\.jar$")
+NOT_THE_MOD = re.compile(r"-(sources|dev|javadoc|slim|all)\.jar$")
+SECRET = re.compile(rb"mrp_[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+                    rb"|-----BEGIN [A-Z ]*PRIVATE KEY")
+TOO_BIG = 10 * 1024 * 1024
+
+
+# ---- git ---------------------------------------------------------------------------------------------------------
+def git(repo, *args, check=True):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off"] + list(args), capture_output=True, env=env,
+                       **quiet_flags())
+    out = r.stdout.decode("utf-8", "replace")
+    if check and r.returncode:
+        raise Problem("git %s failed in %s:\n%s" % (args[0], repo, (r.stderr.decode("utf-8", "replace") or out).strip()))
+    return out
+
+
+def is_repo(d):
+    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True,
+                          **quiet_flags()).returncode == 0
+
+
+def status(repo):
+    """[(two status letters, path from the top of the repo)]"""
+    items = git(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames").split("\0")
+    return [(i[:2], i[3:]) for i in items if len(i) > 3]
+
+
+def top(repo):
+    return Path(git(repo, "rev-parse", "--show-toplevel").strip()).resolve()
+
+
+def work_folders(art, versions=None):
+    """[(label, folder)] of every git folder of the mod, extra branches last."""
+    p = art.profile
+    out = [(v, d) for v, d in layout.repos(p["path"]) if not versions or v in versions]
+    for b in p.get("extra_branches", []):
+        d = art.dir / "branches" / b["branch"]
+        if d.is_dir():
+            out.append((b["branch"], d))
+    return out
+
+
+def branch_name(repo, version):
+    """The naming pattern of version branches, e.g. "mc/%s"."""
+    b = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    return b.replace(version, "%s") if version in b else None
+
+
+def take_back(base, ours, coming):
+    """Undoes exported art in the files a pull is about to change, so git doesn't stop at them."""
+    for st, name in status(base):
+        f = (base / name).resolve()
+        if f not in ours or f not in coming:
+            continue
+        data = read(f)
+        if data is not None and ours[f] is not None and blob(data, f.name) != ours[f]:
+            continue   # edited by hand since the export: git will refuse, and nothing is lost
+        if st == "??":
+            f.unlink()
+        else:
+            git(base, "checkout", "HEAD", "--", name)
+
+
+def update(art, job, versions=None, get_new=False):
+    """Pulls every version (fast-forward only: nothing local is ever merged or overwritten)."""
+    p = art.profile
+    for b in p.get("extra_branches", []):
+        d = art.dir / "branches" / b["branch"]
+        if not d.is_dir():
+            repos = layout.repos(p["path"])
+            url = b.get("repo") or git(repos[0][1], "remote", "get-url", "origin").strip()
+            job.log("Getting the %s branch" % b["branch"])
+            d.parent.mkdir(parents=True, exist_ok=True)
+            job.run(["git", "clone", "--branch", b["branch"], "--single-branch", url, str(d)], art.dir)
+    problems, changed = [], set()
+    folders = work_folders(art, versions)
+    if not folders:
+        raise Problem("No version folders in %s" % p["path"])
+    for label, d in folders:
+        job.check()
+        if not is_repo(d):
+            problems.append("%s: not a git folder" % label)
+            continue
+        base = top(d)
+        before = git(d, "rev-parse", "HEAD").strip()
+        bundle = Path(p["path"]) / "incoming" / (label + ".bundle")
+        try:
+            if bundle.is_file():
+                b = git(d, "rev-parse", "--abbrev-ref", "HEAD").strip()
+                new = "refs/remotes/incoming/" + b
+                git(d, "fetch", str(bundle), "+%s:%s" % (b, new))
+            elif git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip():
+                git(d, "fetch")
+                new = "@{u}"
+            else:
+                job.log("%s: this branch isn't on GitHub yet" % label)
+                continue
+            names = [n for n in git(d, "diff", "--name-only", "-z", "--no-renames", "HEAD..." + new).split("\0") if n]
+            if names:
+                take_back(base, art.art_files(base), {(base / n).resolve() for n in names})
+                git(d, "merge", "--ff-only", new)
+            if bundle.is_file():
+                done = bundle.parent / "applied"
+                done.mkdir(exist_ok=True)
+                shutil.move(str(bundle), str(done / (label + time.strftime("-%Y%m%d-%H%M%S.bundle"))))
+        except Problem as e:
+            problems.append("%s: %s" % (label, e))
+            job.log("%s: could not update" % label)
+            continue
+        if names:
+            job.log("%s: updated" % label)
+            for line in git(d, "log", "--oneline", before + "..HEAD").splitlines()[:10]:
+                job.log("    " + line)
+            changed.update((base / n).resolve() for n in names)
+        else:
+            job.log("%s: up to date" % label)
+    if get_new and layout.repos(p["path"]) and layout.repos(p["path"])[0][1] != Path(p["path"]):
+        v0, d0 = layout.repos(p["path"])[-1]
+        pattern = branch_name(d0, v0)
+        if pattern:
+            url = git(d0, "remote", "get-url", "origin").strip()
+            have = {v for v, _ in layout.repos(p["path"])}
+            for line in git(d0, "ls-remote", "--heads", "origin", pattern % "*").splitlines():
+                name = line.split("refs/heads/")[-1]
+                v = name[len(pattern.split("%s")[0]):]
+                if layout.VERSION.match(v) and v not in have:
+                    job.log("Getting new version %s" % v)
+                    job.run(["git", "clone", "--branch", name, "--single-branch", url,
+                             str(Path(p["path"]) / v)], p["path"])
+    if changed:
+        targets = art.targets()
+        hits = {(t, f) for t, roots in targets.items() for d, _ in roots.values() for f in changed
+                if d.resolve() in f.parents}
+        art.pulled(hits)
+    if art.state["imported"]:
+        art.import_art(job.log)
+    if problems:
+        raise Problem("Not updated:\n" + "\n".join(problems))
+
+
+def commit_plan(art, versions=None):
+    """What a commit would hold, per version: art, other changed files, new files (ticked by hand), refused files."""
+    out = []
+    for label, d in work_folders(art, versions):
+        if not is_repo(d):
+            continue
+        base = top(d)
+        ours = art.art_files(base)
+        row = {"label": label, "art": [], "code": [], "new": [], "refused": [], "ahead": 0}
+        for st, name in status(d):
+            f = base / name
+            data = read(f) if f.is_file() else b""
+            if (st == "??" and name.endswith(".jar")) or len(data or b"") > TOO_BIG or SECRET.search(data or b""):
+                row["refused"].append(name)
+            elif f.resolve() in ours:
+                row["art"].append(name)
+            elif st == "??":
+                row["new"].append(name)
+            else:
+                row["code"].append(name)
+        ahead = git(d, "rev-list", "--count", "@{u}..HEAD", check=False).strip()
+        row["ahead"] = int(ahead) if ahead.isdigit() else 0
+        out.append(row)
+    return out
+
+
+def commit(art, job, message, versions=None, include_new=False, ci=False):
+    """Commits and pushes. Unless ci is set, GitHub is told not to build it ([skip ci])."""
+    message = (message or "").strip()
+    if not message:
+        raise Problem("Write a line about what changed first")
+    plan = {r["label"]: r for r in commit_plan(art, versions)}
+    problems, pushed = [], 0
+    for label, d in work_folders(art, versions):
+        job.check()
+        r = plan.get(label)
+        if not r:
+            problems.append("%s: not a git folder" % label)
+            continue
+        base = top(d)
+        files = r["art"] + r["code"] + (r["new"] if include_new else [])
+        for n in r["refused"]:
+            job.log("%s: left out %s (a jar, a very big file, or something that looks like a key)" % (label, n))
+        if r["new"] and not include_new:
+            job.log("%s: left out %d new files that aren't art" % (label, len(r["new"])))
+        try:
+            if files:
+                git(base, "reset", "-q")
+                for i in range(0, len(files), 100):
+                    git(base, "add", "-A", "--", *files[i:i + 100])
+                git(base, "commit", "-m", message if ci else message + "\n\n[skip ci]")
+            elif not r["ahead"]:
+                job.log("%s: nothing to commit" % label)
+                continue
+            if git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip():
+                git(d, "push")
+            else:
+                git(d, "push", "-u", "origin", "HEAD")
+            pushed += 1
+            job.log("%s: %d files committed and pushed" % (label, len(files)))
+        except Problem as e:
+            problems.append("%s: %s" % (label, e))
+            job.log("%s: failed" % label)
+    if problems:
+        raise Problem("Not pushed:\n" + "\n".join(problems))
+    return pushed
+
+
+# ---- building ----------------------------------------------------------------------------------------------------
+def java_for(profile, version, loader):
+    """The Java a build runs on: the one its Minecraft version uses, unless the mod's settings say otherwise."""
+    special = profile.get("java", {})
+    for k in ("%s/%s" % (version, loader), version, loader):
+        if k in special:
+            return int(special[k])
+    v = (layout.version_key(version) + (0, 0, 0))[:3] if layout.VERSION.match(version) else (1, 21, 0)
+    if v[0] >= 26:
+        return 25
+    if v >= (1, 20, 5):
+        return 21
+    if v >= (1, 18, 0):
+        return 17
+    return 16 if v >= (1, 17, 0) else 8
+
+
+def find_jdk(major, settings):
+    places = [Path(p) for p in settings.get("java_folders", [])] + [Path.home() / ".jdks"]
+    for base in (os.environ.get("ProgramFiles"), "/usr/lib/jvm"):
+        if base:
+            places += [Path(base)] if base.startswith("/") else [Path(base) / n for n in (
+                "Eclipse Adoptium", "Java", "Microsoft", "Zulu", "Amazon Corretto", "BellSoft")]
+    found = []
+    for b in places:
+        for d in (b.iterdir() if b.is_dir() else []):
+            exe = d / "bin" / ("javac.exe" if sys.platform == "win32" else "javac")
+            m = re.search(r'JAVA_VERSION="(?:1\.)?(\d+)([^"]*)"', (read(d / "release") or b"").decode("utf-8", "replace"))
+            if m and int(m.group(1)) == major and exe.is_file():
+                found.append((layout.version_key(m.group(2)), str(d)))
+    return Path(max(found)[1]) if found else None
+
+
+def jar_name(profile, project, version, loader, built):
+    """<mod>-<loader>-mc<Minecraft versions>-<mod version>.jar, which is what the upload step reads."""
+    m = JAR.match(built)
+    if m and m.group("mc").startswith("mc"):
+        return built
+    props = {}
+    for d in (project.parent, project):
+        props.update(layout.properties(d / "gradle.properties"))
+    tail = re.search(r"-(\d[^-]*)\.jar$", built)
+    ver = props.get("mod_version") or (m.group("ver") if m else tail.group(1) if tail else "")
+    if not ver:
+        raise Problem("Can't tell the mod version of %s" % built)
+    stem = profile.get("jar_name") or props.get("mod_id") or profile.get("mod_id") or "mod"
+    return "%s-%s-mc%s-%s.jar" % (stem, loader, props.get("mc_label", version), ver)
+
+
+def set_aside(jars, name, version):
+    """Moves older jars for the same loader and Minecraft version to jars/old."""
+    new = JAR.match(name)
+    for f in jars.glob("*.jar"):
+        m = JAR.match(f.name)
+        if m and new and f.name != name and m.group("mod") == new.group("mod") and \
+                m.group("loader") == new.group("loader") and m.group("mc") in (new.group("mc"), version, "mc" + version):
+            (jars / "old").mkdir(exist_ok=True)
+            shutil.move(str(f), str(jars / "old" / f.name))
+
+
+def jars_dir(profile):
+    return Path(profile["path"]) / profile.get("jars", "jars")
+
+
+def needed_jars(store, profile, project, version, loader, job):
+    """Copies jars of the mods this one builds against into its libs folder."""
+    for n in profile.get("needs", []):
+        other = store.profile(n["mod"])
+        fits = [f for f in jars_dir(other).glob("*.jar") for m in [JAR.match(f.name)]
+                if m and m.group("loader") == loader and
+                (m.group("mc") in (version, "mc" + version) or m.group("mc").endswith("-" + version))]
+        if not fits:
+            raise Problem("No %s jar for %s %s. Build that mod first." % (other["name"], loader, version))
+        best = max(fits, key=lambda f: f.stat().st_mtime)
+        libs = project / n.get("into", "libs")
+        libs.mkdir(exist_ok=True)
+        mod = JAR.match(best.name).group("mod")
+        for f in libs.glob(mod + "-*.jar"):
+            if f.name != best.name:
+                f.unlink()
+        write_bytes(libs / best.name, best.read_bytes())
+        job.log("  using %s" % best.name)
+
+
+INTERESTING = re.compile(r"error:|warning: \[removal\]|FAILURE:|What went wrong|Caused by:|FAILED|Exception|"
+                         r"BUILD FAILED|A problem|Could not|cannot find symbol|symbol:|location:")
+
+
+def short_report(lines):
+    """The lines of a failed build that say why, with a little around them."""
+    keep = set()
+    for i, l in enumerate(lines):
+        if INTERESTING.search(l) and not l.lstrip().startswith("at "):
+            keep.update(range(max(0, i - 1), min(len(lines), i + 5)))
+    keep.update(range(max(0, len(lines) - 15), len(lines)))
+    out, last = [], -1
+    for i in sorted(keep):
+        if i != last + 1 and out:
+            out.append("  ...")
+        out.append(lines[i])
+        last = i
+    return out[:220]
+
+
+def gradle(job, project, args, env):
+    name = "gradlew.bat" if sys.platform == "win32" else "gradlew"
+    if not (project / name).is_file():
+        raise Problem("No %s in %s" % (name, project))
+    cmd = [str(project / name)] if sys.platform == "win32" else ["sh", str(project / name)]
+    return job.run(cmd + args, project, env=env, check=False)
+
+
+def clear_caches(project):
+    """Gradle's own caches for this project go stale now and then. Gradle makes them again."""
+    shutil.rmtree(str(project / ".gradle"), ignore_errors=True)
+    m = re.search(rb"gradle-([0-9.]+)-(?:bin|all)\.zip", read(project / "gradle/wrapper/gradle-wrapper.properties") or b"")
+    if m:
+        home = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")
+        for sub in ("groovy-dsl", "kotlin-dsl", "scripts", "scripts-remapped"):
+            shutil.rmtree(str(home / "caches" / m.group(1).decode() / sub), ignore_errors=True)
+
+
+def build(store, art, job, versions=None, loaders=None, tests=False, install=True, stop_early=True):
+    """Builds jars into the mod's jars folder. A failure leaves a report to paste into a chat."""
+    p = art.profile
+    for n in p.get("hold_if", []):
+        if (Path(p["path"]) / n).exists():
+            raise Problem("%s is waiting in the mod's folder. Apply it first (with the mod's own script)." % n)
+    todo = [(v, l, d) for v, repo in layout.repos(p["path"]) if not versions or v in versions
+            for l, d in layout.loader_projects(repo) if not loaders or l in loaders]
+    if not todo:
+        raise Problem("Nothing to build")
+    if len(todo) > 1:   # newest first: a mistake shows up in minutes, not at the end
+        todo.reverse()
+    out = jars_dir(p)
+    out.mkdir(parents=True, exist_ok=True)
+    results, failed = [], []
+    for v, l, d in todo:
+        job.check()
+        major = java_for(p, v, l)
+        jdk = find_jdk(major, store.settings())
+        job.log("== %s %s (Java %d)" % (v, l, major))
+        started, lines0 = time.time(), job.mark()
+        try:
+            if not jdk:
+                raise Problem("Java %d isn't installed (Windows: winget install EclipseAdoptium.Temurin.%d.JDK)"
+                              % (major, major))
+            needed_jars(store, p, d, v, l, job)
+            env = dict(os.environ, JAVA_HOME=str(jdk))
+            for f in (d / "build" / "libs").glob("*.jar"):
+                f.unlink()
+            plain = args = p.get("build_args", ["build"]) + ["--console=plain", "--no-daemon"]
+            if not tests:
+                for t in p.get("test_tasks_in_build", {}).get(l, []):
+                    args = args + ["-x", t]
+            code = gradle(job, d, args, env)
+            text = "\n".join(job.since(lines0))
+            if code and args != plain and re.search(r"Task '[^']*' not found", text):
+                job.log("  this version doesn't have those tests")
+                args = plain
+                code = gradle(job, d, args, env)
+            if code and re.search(r"from cache|Could not load compiled classes|Corrupt|cache entry", text):
+                job.log("  Gradle's caches look stale: clearing them and trying once more")
+                clear_caches(d)
+                code = gradle(job, d, args + ["--no-configuration-cache"], env)
+            if code:
+                raise Problem("the build failed")
+            made = [f for f in (d / "build" / "libs").glob("*.jar") if not NOT_THE_MOD.search(f.name)]
+            if not made:
+                raise Problem("the build made no jar")
+            if tests:
+                for t in p.get("test_tasks", {}).get(l, []):
+                    job.log("  testing: %s" % t)
+                    if gradle(job, d, [t, "--console=plain", "--no-daemon"], env):
+                        raise Problem("the test %s failed" % t)
+            jar = max(made, key=lambda f: f.stat().st_size)
+            name = jar_name(p, d, v, l, jar.name)
+            set_aside(out, name, v)
+            shutil.copyfile(str(jar), str(out / name))
+            job.log("  made %s" % name)
+            if install:
+                put_in_game(p, v, l, out / name, job)
+            results.append({"version": v, "loader": l, "ok": True, "jar": name, "minutes": minutes(started)})
+        except Problem as e:
+            job.log("  FAILED: %s" % e)
+            results.append({"version": v, "loader": l, "ok": False, "why": str(e), "minutes": minutes(started)})
+            failed.append((v, l, d, str(e), short_report(job.since(lines0))))
+            if stop_early:
+                break
+    job.results = results
+    if failed:
+        job.report = report(p, failed, results, len(todo))
+        raise Problem("%d of %d builds failed. The report for the chat is ready to copy." % (len(failed), len(todo)))
+    return results
+
+
+def minutes(started):
+    return round((time.time() - started) / 60, 1)
+
+
+def report(p, failed, results, total):
+    out = ["Build report: %s, %s" % (p["name"], time.strftime("%Y-%m-%d %H:%M")),
+           "Built fine: " + (", ".join("%s %s" % (r["version"], r["loader"]) for r in results if r["ok"]) or "none"),
+           "Not tried: %d" % (total - len(results))]
+    for v, l, d, why, lines in failed:
+        commit_id = git(d, "log", "-1", "--format=%h %s", check=False).strip() if is_repo(d) else ""
+        out += ["", "### %s %s: %s" % (v, l, why), "Last commit: " + commit_id, "```"] + lines + ["```"]
+    home = str(Path.home())
+    return "\n".join(out).replace(home, "~").replace(home.replace("\\", "/"), "~")
+
+
+def put_in_game(p, version, loader, jar, job):
+    for i in p.get("install", []):
+        if i.get("version") != version or i.get("loader") != loader:
+            continue
+        mods = Path(os.path.expandvars(i["mods_folder"]))
+        if not mods.is_dir():
+            raise Problem("No such mods folder: %s" % mods)
+        keep = jar.parent / "old" / "from-game"
+        try:
+            for g in i.get("replaces", []):
+                for f in mods.glob(g):
+                    keep.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(f), str(keep / f.name))
+            shutil.copyfile(str(jar), str(mods / jar.name))
+        except OSError as e:
+            raise Problem("The jar is built, but couldn't be put in the game (is it running?): %s" % e)
+        job.log("  put in %s" % mods.parent.parent.name)

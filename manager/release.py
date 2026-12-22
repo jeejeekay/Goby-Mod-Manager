@@ -62,6 +62,36 @@ def branch_name(repo, version):
     return b.replace(version, "%s") if version in b else None
 
 
+def has_upstream(d):
+    return bool(git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip())
+
+
+def connect(art, job, versions=None):
+    """Version folders that weren't cloned from GitHub (made from a bundle, say) don't know its address, or that their
+    branch is already there. Takes the address from the mod's other versions, if those all agree."""
+    folders = [(v, d) for v, d in layout.repos(art.profile["path"]) if is_repo(d)]
+    address = {d: git(d, "remote", "get-url", "origin", check=False).strip() for _, d in folders}
+    known = {u[:-4] if u.endswith(".git") else u for u in address.values() if u}
+    for v, d in folders:
+        if versions and v not in versions:
+            continue
+        if not address[d]:
+            if len(known) != 1:
+                continue
+            git(d, "remote", "add", "origin", next(u for u in address.values() if u))
+            job.log("%s: had no GitHub address; now uses the same one as the other versions" % v)
+        branch = git(d, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if branch == "HEAD" or has_upstream(d):
+            continue
+        there = "refs/remotes/origin/" + branch
+        try:
+            if git(d, "ls-remote", "--heads", "origin", "refs/heads/" + branch).strip():
+                git(d, "fetch", "origin", "+refs/heads/%s:%s" % (branch, there))
+                git(d, "branch", "--set-upstream-to=origin/" + branch)
+        except Problem as e:
+            job.log("%s: %s" % (v, e))
+
+
 def take_back(base, ours, coming):
     """Undoes exported art in the files a pull is about to change, so git doesn't stop at them."""
     for st, name in status(base):
@@ -80,6 +110,7 @@ def take_back(base, ours, coming):
 def update(art, job, versions=None, get_new=False):
     """Pulls every version (fast-forward only: nothing local is ever merged or overwritten)."""
     p = art.profile
+    connect(art, job, versions)
     for b in p.get("extra_branches", []):
         d = art.dir / "branches" / b["branch"]
         if not d.is_dir():
@@ -105,7 +136,7 @@ def update(art, job, versions=None, get_new=False):
                 b = git(d, "rev-parse", "--abbrev-ref", "HEAD").strip()
                 new = "refs/remotes/incoming/" + b
                 git(d, "fetch", str(bundle), "+%s:%s" % (b, new))
-            elif git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip():
+            elif has_upstream(d):
                 git(d, "fetch")
                 new = "@{u}"
             else:
@@ -185,6 +216,7 @@ def commit(art, job, message, versions=None, include_new=False, ci=False):
     message = (message or "").strip()
     if not message:
         raise Problem("Write a line about what changed first")
+    connect(art, job, versions)
     plan = {r["label"]: r for r in commit_plan(art, versions)}
     problems, pushed = [], 0
     for label, d in work_folders(art, versions):
@@ -208,12 +240,13 @@ def commit(art, job, message, versions=None, include_new=False, ci=False):
             elif not r["ahead"]:
                 job.log("%s: nothing to commit" % label)
                 continue
-            if git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip():
+            if has_upstream(d):
                 git(d, "push")
             else:
                 git(d, "push", "-u", "origin", "HEAD")
             pushed += 1
-            job.log("%s: %d files committed and pushed" % (label, len(files)))
+            job.log("%s: %d files committed and pushed" % (label, len(files)) if files else
+                    "%s: pushed what was committed before" % label)
         except Problem as e:
             problems.append("%s: %s" % (label, e))
             job.log("%s: failed" % label)

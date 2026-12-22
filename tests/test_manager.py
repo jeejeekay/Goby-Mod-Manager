@@ -287,6 +287,37 @@ class ManagerTest(unittest.TestCase):
         release.commit(self.art, self.job, "again")
         self.assertIn("1.21.11: nothing to commit", self.job.lines)
 
+    def test_folder_without_an_address(self):
+        """A version folder made from a bundle: no remote, though its branch is on the server."""
+        self.art.import_art(lambda *_: None)
+        d = self.mod / "1.20.1"
+        everyone = self.t / "origin/1.21.11.git"
+        sh("git", "push", "-q", str(everyone), "HEAD", cwd=d)
+        sh("git", "remote", "remove", "origin", cwd=d)
+        self.edit("textures/item/a.png", BLUE)
+        self.art.export(lambda *_: None)
+        sh("git", "add", "-A", cwd=d)
+        sh("git", "commit", "-qm", "made before, push failed", cwd=d)
+        release.commit(self.art, self.job, "sprite")
+        self.assertIn("1.20.1: pushed what was committed before", self.job.lines)
+        self.assertEqual(sh("git", "rev-parse", "HEAD", cwd=d),
+                         sh("git", "--git-dir", str(everyone), "rev-parse", "mc/1.20.1"))
+        release.update(self.art, self.job)
+        self.assertIn("1.20.1: up to date", self.job.lines)
+
+    def test_removed_art_stays_removed(self):
+        self.art.import_art(lambda *_: None)
+        self.tex("1.20.1", "forge", "item/a.png").unlink()
+        self.art.export(lambda *_: None)
+        self.assertFalse(self.tex("1.20.1", "forge", "item/a.png").exists())
+        for v, l in (("1.20.1", "fabric"), ("1.21.11", "neoforge"), ("1.21.11", "fabric")):
+            self.tex(v, l, "item/a.png").unlink()
+        self.art.export(lambda *_: None)
+        self.assertFalse((self.art.master / "textures/item/a.png").exists())
+        self.assertEqual((self.art.look(), len(self.art.versions("textures/item/a.png"))), ([], 1))
+        self.art.export(lambda *_: None)
+        self.assertFalse(self.tex("1.21.11", "fabric", "item/a.png").exists())
+
     def test_update_refuses_local_code_clash(self):
         self.art.import_art(lambda *_: None)
         self.elsewhere("1.20.1", "forge/build.gradle", b"// theirs")

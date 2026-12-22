@@ -431,6 +431,16 @@ class Art:
                     log("  skipped %s: the file is not a finished PNG" % aid)
                     continue
                 a = self.state["assets"].setdefault(aid, {"places": {}, "put": {}, "base": None})
+                # A file that was there and now isn't was taken out of the mod on purpose: don't bring it back.
+                gone = [t for t, place in a["places"].items() if t != "folder" and a["put"].get(t)
+                        and self.place(targets, t, place) and not self.place(targets, t, place).is_file()]
+                for t in gone:
+                    del a["places"][t], a["put"][t]
+                if gone:
+                    log("  %s was removed from %s; not put back" % (aid, ", ".join(gone)))
+                if a["base"] and not a["places"]:
+                    self.retire(aid, data, log)
+                    continue
                 if not a["places"]:
                     a["places"] = self.new_places(aid, targets)
                 h = blob(data, aid)
@@ -456,6 +466,14 @@ class Art:
             self.save()
             log("Export finished: %d files written, %d already right" % (written, same))
             return written
+
+    def retire(self, aid, data, log):
+        """An asset that no version has any more leaves the art folder. Its history stays."""
+        self.remember(aid, data)
+        (self.master / aid).unlink()
+        del self.state["assets"][aid]
+        self.state["incoming"].pop(aid, None)
+        log("  %s is in no version any more: moved to the history" % aid)
 
     def shine(self, p, aid, a, data, targets, log):
         written = 0

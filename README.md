@@ -5,6 +5,8 @@ your PC, in your browser.
 
 - **Sprites:** the manager keeps its own copy of each mod's art. Click a sprite to open its folder, and edit it in any
   program. Every save is kept in a history you can go back to.
+- **On the model:** hover over a sprite and press **Model** to see it on what it's for, turned any way you like: armor on a
+  body (each piece can be switched off), items, blocks and any other model file. It follows along each time you save.
 - **Export:** puts changed art into every version and loader at once. Only files that differ are written. If something
   was changed in the mod's own folders, it asks which one to keep instead of writing over it.
 - **Release:** update from git, build with the right Java for each Minecraft version, commit and push, and upload to
@@ -36,6 +38,34 @@ MyMod/
 The same picture under another name in other versions (armor, for example) counts as one sprite. A sprite that is drawn
 differently in some versions is kept separately, under `only-<version>`.
 
+## Seeing sprites on their models
+
+- **Worn textures** are recognised by their folder: armor (adult, baby and the older `models/armor` names), horse, nautilus
+  and wolf armor, and elytra. A set's two textures are shown together.
+- **Everything else** goes by the mod's model files: the newest version that has a model with this sprite is shown. If
+  several models use it, a list lets you pick one. Clicking a model file kept as art shows it with its own texture.
+- Models often build on Minecraft's own. Those are read from the copies of the game already on this PC (the official
+  launcher, Prism Launcher, or a mod's own Gradle build). `minecraft_folders` in `settings.json` adds more places.
+- A texture with its own shape in code needs that shape in the mod's settings:
+
+```
+"preview": [{
+  "match": ["textures/entity/armor/suit.png"],
+  "shape": {
+    "size": [64, 64],
+    "parts": [
+      {"piece": "Helmet", "at": [0, 0, 0], "box": [-4, -8, -4, 8, 8, 8], "tex": [0, 0], "grow": 0.6},
+      {"piece": "Boots", "at": [1.9, 12, 0], "box": [-2, 0, -2, 4, 12, 4], "tex": [0, 48], "grow": 1, "mirror": true}
+    ]
+  }
+}]
+```
+
+  These are the numbers of Minecraft's own model code: `at` is the part's offset, `box` is `addBox`, `tex` is `texOffs`,
+  `grow` the deformation, and `turn` an optional rotation in degrees. `shape` can also be the name of one in `web/shapes.js`.
+
+Colours are lit softly so the shape can be read. Enchantment shine, trims and dyes aren't shown.
+
 ## Your data
 
 Settings, art, history and logs are in `ModManagerData`, next to this repository's folder. Set `MOD_MANAGER_DATA` to
@@ -64,10 +94,12 @@ The page only answers this PC, and only requests made by the page itself.
 | `extra_branches` | Other branches whose art should follow, for mods that generate their version branches: `[{"branch": "source"}]` |
 | `extra_roots` | Other folders to treat as art: `[{"name": "models", "path": "src/main/models", "types": [".json"]}]` |
 | `hide` | Art to leave out, as patterns: `["textures/item/*_old.png"]` |
+| `preview` | Shapes for textures whose shape is in code (see above) |
 | `shine` | Animation frames made from a sprite when it is exported (see `shine` in `manager/pixels.py`) |
 | `upload` | `{"modrinth": "id", "curseforge": "id", "pages": {"helper": "helper-mod"}}`. `pages` gives the page of each required mod |
 
-`settings.json` in the data folder: `order` (mod order in the list) and `java_folders` (more places to look for JDKs).
+`settings.json` in the data folder: `order` (mod order in the list) and `java_folders` (more places to look for JDKs) and
+`minecraft_folders` (more places to look for copies of the game, one folder per version).
 
 ## Builds and GitHub
 

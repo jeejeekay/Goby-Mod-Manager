@@ -132,23 +132,84 @@ function tile(a) {
   return h("div", { class: "tile" + (a.change ? " changed" : "") },
     h("button", { class: "open", title: a.id + "\nOpen its folder", onclick: act(() => post("open", { id: a.id })) },
       picture(a.id, a.hash), h("span", { class: "name" }, name.replace(/\.png$/, ""))),
-    h("button", { class: "more", "aria-label": "History of " + name, onclick: act(() => showHistory(a.id)) }, "History"));
+    h("div", { class: "more" }, /\.(png|json)$/.test(name) ? h("button", { "aria-label": name + " on its model", onclick: act(() => showSprite(a.id, "model")) }, "Model") : null,
+      h("button", { "aria-label": "History of " + name, onclick: act(() => showSprite(a.id, "flat")) }, "History")));
 }
 
-async function showHistory(id) {
-  const r = await get("history", { id }), a = S.assets.find(x => x.id === id) || { hash: "" }, d = $("drawer");
-  const names = new Map();
-  for (const [t, n] of Object.entries(r.places)) names.set(n, [...(names.get(n) || []), t]);
-  d.replaceChildren(...[h("div", { class: "bar" }, h("strong", { class: "grow" }, id.split("/").pop()), h("button", { onclick: () => d.hidden = true }, "Close")),
-    picture(id, a.hash, "big"),
-    h("button", { onclick: act(() => post("open", { id })) }, "Open its folder"),
-    h("h2", {}, "Versions"),
-    r.versions.map(v => h("div", { class: "old" }, picture(id, v.hash), h("span", {}, v.when, v.hash === a.hash ? h("span", { class: "good" }, " (now)") : null),
-      v.hash === a.hash ? null : h("button", { onclick: act(async () => { await post("restore", { id, hash: v.hash }); await refresh(true); await showHistory(id); toast("Restored. Export to put it into the mod."); }) }, "Restore"))),
-    h("h2", {}, "Goes to"),
-    names.size ? [...names].map(([n, ts]) => h("div", {}, h("code", {}, n), n === id ? null : h("button", { class: "link", title: "Make this its own sprite", onclick: act(async () => { await post("split", { id, name: n }); await refresh(true); await showHistory(id); }) }, "Separate"),
-      h("p", { class: "dim" }, ts.join(", ")))) : h("p", { class: "dim" }, "Nowhere yet. The first export finds the versions that have this folder.")].flat(3));
+// ---- one sprite: its versions, and how it looks on its model ----------------------------------------------------
+let view3d;
+async function showSprite(id, mode) {
+  const a = S.assets.find(x => x.id === id) || { hash: "" }, d = $("drawer");
+  if (!S.sprite || S.sprite.id !== id) S.sprite = { id, choice: 0 };
+  S.sprite.mode = mode;
+  const swap = (m, text) => h("button", { "aria-pressed": String(mode === m), onclick: act(() => showSprite(id, m)) }, text);
+  const area = h("div", { id: "stage" }, mode === "flat" ? picture(id, a.hash, "big") : null);
+  d.replaceChildren(...[h("div", { class: "bar" }, h("strong", { class: "grow" }, id.split("/").pop()), h("button", { onclick: () => { d.hidden = true; } }, "Close")),
+    id.endsWith(".png") || id.endsWith(".json") ? h("div", { class: "bar" }, swap("model", "On the model"), swap("flat", "Flat"), h("span", { class: "grow" }), h("button", { onclick: act(() => post("open", { id })) }, "Open its folder")) : null,
+    area, h("div", { id: "about" })].filter(Boolean));
   d.hidden = false;
+  await drawAbout();
+  if (mode === "model") await drawModel();
+}
+async function drawAbout() {
+  const id = S.sprite.id, r = await get("history", { id }), a = S.assets.find(x => x.id === id) || { hash: "" }, names = new Map();
+  if (!$("about") || S.sprite.id !== id) return;
+  for (const [t, n] of Object.entries(r.places)) names.set(n, [...(names.get(n) || []), t]);
+  $("about").replaceChildren(...[h("h2", {}, "Versions"),
+    r.versions.map(v => h("div", { class: "old" }, picture(id, v.hash), h("span", {}, v.when, v.hash === a.hash ? h("span", { class: "good" }, " (now)") : null),
+      v.hash === a.hash ? null : h("button", { onclick: act(async () => { await post("restore", { id, hash: v.hash }); await refresh(true); await showSprite(id, S.sprite.mode); toast("Restored. Export to put it into the mod."); }) }, "Restore"))),
+    h("h2", {}, "Goes to"),
+    names.size ? [...names].map(([n, ts]) => h("div", {}, h("code", {}, n), n === id ? null : h("button", { class: "link", title: "Make this its own sprite", onclick: act(async () => { await post("split", { id, name: n }); await refresh(true); await showSprite(id, S.sprite.mode); }) }, "Separate"),
+      h("p", { class: "dim" }, ts.join(", ")))) : h("p", { class: "dim" }, "Nowhere yet. The first export finds the versions that have this folder.")].flat(3).filter(Boolean));
+}
+
+const url = (id, hash) => "/api/picture?" + new URLSearchParams({ mod: S.key, id, hash: hash || "" });
+/* Fills the stage of the open sprite. Called again after every save, so the model follows the picture. */
+async function drawModel() {
+  const s = S.sprite, id = s.id, a = S.assets.find(x => x.id === id) || { names: [], hash: "" };
+  const hash = i => (S.assets.find(x => x.id === i) || {}).hash;
+  const worn = wornShape(id, a.names, S.assets, S.mod.profile.preview), bar = h("div", { class: "bar" });
+  const note = text => h("p", { class: "dim" }, text);
+  let groups = [], opt = { key: id, strips: true }, notes = [];
+  if (worn) {
+    const { shape, textures } = worn, source = p => p.use === "inner" ? textures.inner : textures.outer;
+    const pieces = [...new Set(shape.parts.map(p => p.piece).filter(Boolean))], off = S.off = S.off || new Set();
+    const toggle = (name, there) => h("button", { "aria-pressed": String(there && !off.has(name)), disabled: !there, title: there ? null : "There is no texture for this piece", onclick: act(async () => { off.has(name) ? off.delete(name) : off.add(name); await drawModel(); }) }, name);
+    for (const p of pieces) bar.append(toggle(p, shape.parts.some(x => x.piece === p && source(x))));
+    if (shape.body) bar.append(toggle("Body", true));
+    // Neighbouring boxes with a side in the same plane (both boots, say) would show through each other: set them apart by a hair.
+    const parts = shape.parts.map((p, i) => ({ ...p, grow: [0, 1, 2].map(c => (Array.isArray(p.grow) ? p.grow[c] : p.grow || 0) + i * 0.002) }));
+    const shown = parts.filter(p => source(p) && !(p.piece && off.has(p.piece)));
+    const all = [...shape.parts, ...(shape.body || [])].flatMap(p => boxFaces(p, shape.size)).flatMap(f => f[0]);
+    opt = { key: id, strips: false, home: shape.back ? [25, 12] : [205, 12], fit: [0, 1].map(i => [0, 1, 2].map(c => (i ? Math.max : Math.min)(...all.map(p => p[c])))) };
+    if (shape.body && !off.has("Body")) groups.push({ flat: [0.55, 0.57, 0.6, 1], faces: shape.body.flatMap(p => boxFaces(p, shape.size)) });
+    for (const t of new Set(shown.map(source))) groups.push({ url: url(t, hash(t)), faces: shown.filter(p => source(p) === t).flatMap(p => boxFaces(p, shape.size)) });
+  } else {
+    const r = await get("models", { id });
+    if (S.sprite !== s) return;
+    const m = r.models[Math.min(s.choice, r.models.length - 1)];
+    const where = t => t.id ? url(t.id, hash(t.id)) : "/api/texture?" + new URLSearchParams({ mod: S.key, version: t.version, ref: t.ref });
+    if (r.models.length > 1) bar.append(h("label", { class: "tick" }, "Model", h("select", { onchange: act(async e => { s.choice = e.target.selectedIndex; await drawModel(); }) }, r.models.map((x, i) => h("option", { selected: x === m }, x.name.replace(/^[^:]*:/, ""))))));
+    else if (m) bar.append(h("span", { class: "dim" }, "Model ", h("code", {}, m.name.replace(/^[^:]*:/, ""))));
+    if (m && m.elements) {
+      const by = new Map();
+      for (const [t, ...f] of elementFaces(m.elements)) { const k = m.textures[t] ? where(m.textures[t]) : null; if (!by.has(k)) by.set(k, []); by.get(k).push([...f, -1]); }
+      groups = [...by].map(([u, faces]) => ({ url: u, faces, outside: true })); opt.home = [-35, 25];
+    } else if (m && m.layers && m.layers.length) { groups = m.layers.filter(l => m.textures[l]).map(l => ({ url: where(m.textures[l]), sprite: true })); opt.home = [-25, 12]; }
+    else if (m) notes.push(m.missing ? "This model builds on " + m.missing + ", which isn't in the mod or in a copy of Minecraft on this PC." : "This model is made in a way that can't be shown here.");
+    else if (/\/item\//.test(id) && id.endsWith(".png")) { groups = [{ url: url(id, a.hash), sprite: true }]; opt.home = [-25, 12]; notes.push("No model file uses this sprite. It is shown as a plain item."); }
+    else if (/\/block\//.test(id) && id.endsWith(".png")) { groups = [{ url: url(id, a.hash), faces: elementFaces([{ from: [0, 0, 0], to: [16, 16, 16], faces: { north: {}, south: {}, east: {}, west: {}, up: {}, down: {} } }]).map(([, ...f]) => [...f, -1]), outside: true }]; opt.home = [-35, 25]; notes.push("No model file uses this sprite. It is shown on a plain block."); }
+    else notes.push("No model file uses this one, so there is nothing to put it on.");
+  }
+  const stage = $("stage");
+  if (!stage || S.sprite !== s || s.mode !== "model") return;
+  if (!groups.length) return stage.replaceChildren(bar, ...notes.map(note));
+  view3d = view3d || new ModelView();
+  if (!view3d.gl) return stage.replaceChildren(note("This browser can't draw 3D here (WebGL is off)."));
+  // The canvas stays where it is between saves, so turning it isn't interrupted.
+  if (stage.contains(view3d.canvas)) { stage.replaceChild(bar, stage.firstChild); [...stage.querySelectorAll("p")].forEach(p => p.remove()); stage.append(...notes.map(note)); }
+  else stage.replaceChildren(bar, h("div", { class: "pic big" }, view3d.canvas), ...notes.map(note));
+  await view3d.show(groups, opt);
 }
 
 async function changesPage() {
@@ -169,7 +230,7 @@ async function changesPage() {
   out.push(r.changes.map(c => h("div", { class: "change" }, c.before ? picture(c.id, c.before) : h("div", { class: "pic" }, h("span", { class: "kind" }, "new")), h("span", { class: "arrow" }, "→"),
     c.hash ? picture(c.id, c.hash) : h("div", { class: "pic" }, h("span", { class: "kind" }, "gone")),
     h("div", { class: "id" }, h("code", {}, c.id), h("div", { class: "dim" }, what[c.kind](c))),
-    h("div", { class: "bar" }, c.hash ? h("button", { onclick: act(() => post("open", { id: c.id })) }, "Open folder") : null,
+    h("div", { class: "bar" }, c.hash ? h("button", { onclick: act(() => showSprite(c.id, "model")) }, "Model") : null, c.hash ? h("button", { onclick: act(() => post("open", { id: c.id })) }, "Open folder") : null,
       c.before ? h("button", { onclick: act(async () => { await post("restore", { id: c.id, hash: c.before }); await refresh(true); }) }, "Put back") : null))));
   return out;
 }
@@ -276,6 +337,10 @@ async function refresh(force) {
   S.sig = sig; S.assets = r.assets;
   const m = S.mods.find(x => x.key === S.key); if (m) m.changes = changed().length;
   drawSide();
+  if (S.sprite && !$("drawer").hidden) {
+    if (S.sprite.mode === "model") await drawModel(); else $("stage").replaceChildren(picture(S.sprite.id, (S.assets.find(x => x.id === S.sprite.id) || {}).hash, "big"));
+    await drawAbout();
+  }
   const typing = document.activeElement && document.activeElement.matches("input, textarea");
   if ((S.tab === "sprites" || S.tab === "changes") && !typing && !$("main").querySelector("table")) { const at = $("main").scrollTop; await draw(); $("main").scrollTop = at; }
 }

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import layout, publish, release
+from . import layout, models, publish, release
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes
 
@@ -166,6 +166,9 @@ class App:
         a = self.art(q["mod"])
         s = a.state["assets"].get(q["id"], {"places": {}})
         return {"versions": a.versions(q["id"]), "places": s["places"]}
+
+    def get_models(self, q):
+        return models.views(self.art(q["mod"]), self.store.settings(), q["id"])
 
     def get_commit(self, q):
         return {"rows": release.commit_plan(self.art(q["mod"]))}
@@ -342,6 +345,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (Problem, KeyError):
                     data = None
                 return self.reply(200 if data else 404, data or b"", "image/png")
+        if u.path == "/api/texture":
+            try:
+                data = models.texture(self.app.art(q["mod"]), self.app.store.settings(), q["version"], q["ref"])
+            except (Problem, KeyError):
+                data = None
+            return self.reply(200 if data else 404, data or b"", "image/png")
         if u.path.startswith("/api/"):
             fn = getattr(self.app, "get_" + u.path[5:], None)
             return self.answer(fn, q) if fn else self.reply(404, {"error": "?"})

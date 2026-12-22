@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import layout, pixels, publish, release, server, store  # noqa: E402
+from manager import layout, models, pixels, publish, release, server, store  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -226,6 +226,35 @@ class ManagerTest(unittest.TestCase):
             self.store.mod_dir("../x")
         with self.assertRaises(store.Problem):
             store.Store(store.REPO / "data")
+
+    # ---- models ----
+    def test_models(self):
+        a = self.mod / "1.21.11/fabric" / RES / "assets/demo/models"
+        put(a / "item/a.json", '{"parent": "minecraft:item/handheld", "textures": {"layer0": "demo:item/a"}}')
+        put(a / "block/shape.json", '{"parent": "block/cube", "textures": {"all": "#skin", "up": "minecraft:block/dirt"}}')
+        put(a / "block/v.json", '{"parent": "demo:block/shape", "textures": {"skin": {"sprite": "demo:item/v"}}}')
+        put(a / "block/lost.json", '{"parent": "other:block/thing", "textures": {"all": "demo:item/v"}}')
+        put(a / "block/dust.json", '{"textures": {"particle": "demo:item/v"}}')
+        games = self.t / "games"
+        for v, mark in (("1.20.1", "old"), ("1.21.11", "right"), ("26.3", "new")):
+            (games / v).mkdir(parents=True)
+            with zipfile.ZipFile(str(games / v / "client.jar"), "w") as z:
+                z.writestr("assets/minecraft/models/block/cube.json", json.dumps({"elements": [{"mark": mark}]}))
+                z.writestr("assets/minecraft/textures/block/dirt.png", GREY)
+        settings = {"minecraft_folders": [str(games)]}
+        self.art.import_art(lambda *_: None)
+        got = models.views(self.art, settings, "textures/item/a.png")
+        self.assertEqual((got["version"], got["models"][0]["layers"]), ("1.21.11", ["layer0"]))
+        self.assertEqual(got["models"][0]["textures"]["layer0"], {"id": "textures/item/a.png"})
+        first, second = models.views(self.art, settings, "textures/item/v.png")["models"]
+        self.assertEqual((first["name"], first["elements"]), ("demo:block/v", [{"mark": "right"}]))
+        self.assertEqual(first["textures"]["all"], {"id": "textures/item/v.png"})
+        self.assertEqual(first["textures"]["up"], {"ref": "minecraft:block/dirt", "version": "1.21.11"})
+        self.assertEqual(second["missing"], "other:block/thing")
+        self.assertEqual(models.texture(self.art, settings, "1.21.11", "minecraft:block/dirt"), GREY)
+        for bad in ("minecraft:../../x", "C:/x", "x"):
+            with self.assertRaises(store.Problem):
+                models.texture(self.art, settings, "1.21.11", bad)
 
     # ---- git ----
     def test_update_commit_push(self):

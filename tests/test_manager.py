@@ -384,8 +384,10 @@ class ManagerTest(unittest.TestCase):
                 pass
 
             def do_GET(self):
+                if self.path.startswith("/project/draft") and self.headers.get("Authorization") != "m" * 30:
+                    return self.answer({"error": "not_found"}, 404)
                 out = {"/tag/game_version": [{"version": v, "version_type": "release"} for v in ("1.20.1", "1.21.11", "26.4-rc-2")],
-                       "/project/PROJ/version": [{"files": [{"filename": "demo-forge-mc1.20.1-1.2.0.jar"}]}],
+                       "/project/draft": {"id": "PROJ"}, "/project/PROJ": {"id": "PROJ"}, "/project/PROJ/version": [{"files": [{"filename": "demo-forge-mc1.20.1-1.2.0.jar"}]}],
                        "/project/helper": {"id": "HELP"}, "/project/fabric-api": {"id": "FAPI"},
                        "/game/version-types": [{"id": 1, "slug": "minecraft-1-20"}, {"id": 2, "slug": "modloader"}, {"id": 3, "slug": "environment"}],
                        "/game/versions": [{"id": 11, "name": "1.20.1", "gameVersionTypeID": 1}, {"id": 12, "name": "1.21.11", "gameVersionTypeID": 1},
@@ -399,9 +401,9 @@ class ManagerTest(unittest.TestCase):
                              json.loads(re.search(rb"\r\n\r\n(\{.*?\})\r\n--", body, re.S).group(1)), re.search(rb'filename="([^"]+)"', body).group(1).decode()))
                 self.answer({"id": 1})
 
-            def answer(self, v):
+            def answer(self, v, code=200):
                 b = json.dumps(v).encode()
-                self.send_response(200)
+                self.send_response(code)
                 self.send_header("Content-Length", str(len(b)))
                 self.end_headers()
                 self.wfile.write(b)
@@ -429,6 +431,21 @@ class ManagerTest(unittest.TestCase):
             cf = next(s for s in sent if "upload-file" in s[0] and "forge-mc1.20.1" in s[3])
             self.assertEqual((cf[1], cf[2]["gameVersions"]), ("c" * 30, [11, 22, 31]))
             self.assertFalse(any(j["curseforge"] for j in publish.plan(self.profile)["jobs"]))
+            self.assertEqual(fabric[2]["project_id"], "PROJ")
+            # A project that isn't public is only there for its owner's key.
+            up = self.profile["upload"]
+            up["modrinth"] = "https://modrinth.com/mod/draft?x=1"
+            self.assertEqual(publish.plan(self.profile)["projects"]["modrinth"], "PROJ")
+            publish.set_key("modrinth", "")
+            hidden = publish.plan(self.profile)
+            self.assertTrue(any("set the Modrinth key" in n for n in hidden["notes"]))
+            self.assertFalse(any(j["modrinth"] for j in hidden["jobs"]))
+            up["curseforge"] = ""
+            with self.assertRaises(store.Problem):
+                publish.plan(self.profile)
+            up["curseforge"] = "my-mod"
+            with self.assertRaises(store.Problem):
+                publish.plan(self.profile)
         finally:
             web.shutdown()
             web.server_close()

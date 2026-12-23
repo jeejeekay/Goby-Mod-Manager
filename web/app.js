@@ -269,20 +269,31 @@ async function releasePage() {
         what.replaceChildren(h("table", {}, h("tr", {}, ["Version", "Art", "Other changes", "New files", "Always left out"].map(t => h("th", {}, t))),
           r.rows.map(x => h("tr", {}, h("td", {}, x.label), h("td", {}, x.art.length), h("td", {}, x.code.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.new.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.refused.map(f => h("div", { class: "mono" }, f)))))));
       }) }, "See what would go")), what,
-    step("upload", "5. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.", log))];
+    step("upload", "5. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.",
+      Object.keys(SITES).filter(x => (S.mod.profile.upload || {})[x]).map(keyBox), log,
+      h("span", { class: "dim" }, "Keys are only kept until you close the manager. A Modrinth key needs Read projects, Read versions and Create versions.")))];
+}
+
+const SITES = { modrinth: "Modrinth", curseforge: "CurseForge" };
+function keyBox(site) {
+  const box = h("span", { class: "bar" });
+  const fill = open => box.replaceChildren(...(S.keys[site] && !open
+    ? [h("span", { class: "good" }, SITES[site] + " key is set"), h("button", { class: "link", onclick: () => fill(true) }, "Change")]
+    : [h("input", { type: "password", placeholder: SITES[site] + " key", size: 30, "aria-label": SITES[site] + " key", autocomplete: "off",
+      onchange: act(async e => { await post("key", { site, value: e.target.value }); await loadMods(); fill(); toast(S.keys[site] ? "Key set until you close the manager" : "Key removed"); }) })]));
+  fill();
+  return box;
 }
 
 function planView(next) {
   const plan = next.plan, up = plan.jobs.filter(j => j.modrinth || j.curseforge);
-  const keyBox = site => S.keys[site] ? h("span", { class: "good" }, "Key is set") : h("input", { type: "password", placeholder: site + " key (kept until you close the manager)", size: 44, "aria-label": site + " key", autocomplete: "off",
-    onchange: act(async e => { await post("key", { site, value: e.target.value }); await loadMods(); toast("Key set for this session"); }) });
   const sites = { modrinth: up.some(j => j.modrinth), curseforge: up.some(j => j.curseforge) };
   const channel = h("select", { "aria-label": "Release type" }, ["release", "beta", "alpha"].map(c => h("option", {}, c)));
   return h("div", {}, h("h2", {}, "Upload plan"), plan.notes.map(n => h("div", { class: "note" }, n)),
     up.length ? [h("table", {}, h("tr", {}, ["Jar", "Minecraft", "Needs", "Goes to"].map(t => h("th", {}, t))),
       up.map(j => h("tr", {}, h("td", { class: "mono" }, j.file), h("td", {}, j.minecraft.join(", ")), h("td", {}, j.needs.map(n => n.modrinth || n.curseforge).join(", ")), h("td", {}, [j.modrinth && "Modrinth", j.curseforge && "CurseForge"].filter(Boolean).join(", "))))),
     h("h2", {}, "Changelog"), h("pre", {}, plan.changelog || "(empty)"),
-    Object.keys(sites).filter(s => sites[s]).map(s => h("div", { class: "bar" }, h("label", { class: "tick" }, h("input", { type: "checkbox", checked: true, onchange: e => { sites[s] = e.target.checked; } }), s === "modrinth" ? "Modrinth" : "CurseForge"), keyBox(s))),
+    Object.keys(sites).filter(s => sites[s]).map(s => h("div", { class: "bar" }, h("label", { class: "tick" }, h("input", { type: "checkbox", checked: true, onchange: e => { sites[s] = e.target.checked; } }), SITES[s]), keyBox(s))),
     h("div", { class: "bar" }, channel, h("button", { class: "main", onclick: act(async () => {
       await api("upload", {}, { mod: next.mod, plan: plan.id, sites: Object.keys(sites).filter(s => sites[s]), channel: channel.value }); openJob();
     }) }, "Upload " + count(up.length, "jar")))] : h("p", {}, "Every jar is already up."));

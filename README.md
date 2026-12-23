@@ -70,7 +70,7 @@ Colours are lit softly so the shape can be read. Enchantment shine, trims and dy
 
 Settings, art, history and logs are in `ModManagerData`, next to this repository's folder. Set `MOD_MANAGER_DATA` to
 keep them somewhere else. The manager refuses to keep them inside the repository. Upload keys are only held in memory
-until you close it. They can also come from the environment (`MODRINTH_TOKEN`, `CURSEFORGE_TOKEN`).
+until you close it: set them in the Upload step. They can also come from the environment (`MODRINTH_TOKEN`, `CURSEFORGE_TOKEN`).
 
 The page only answers this PC, and only requests made by the page itself.
 
@@ -96,7 +96,7 @@ The page only answers this PC, and only requests made by the page itself.
 | `hide` | Art to leave out, as patterns: `["textures/item/*_old.png"]` |
 | `preview` | Shapes for textures whose shape is in code (see above) |
 | `shine` | Animation frames made from a sprite when it is exported (see `shine` in `manager/pixels.py`) |
-| `upload` | `{"modrinth": "id", "curseforge": "id", "pages": {"helper": "helper-mod"}}`. `pages` gives the page of each required mod |
+| `upload` | `{"modrinth": "id", "curseforge": "id", "pages": {"helper": "helper-mod"}}`. `pages` gives the page of each required mod. The Modrinth id can also be the short name or link of the page. Drafts and projects in review are only found with a key that may read projects and versions |
 
 `settings.json` in the data folder: `order` (mod order in the list) and `java_folders` (more places to look for JDKs) and
 `minecraft_folders` (more places to look for copies of the game, one folder per version).

@@ -24,6 +24,14 @@ BUILT_IN = {"minecraft", "java", "fabricloader", "forge", "neoforge", "fabric", 
 KEYS = {}
 
 
+class Refused(Problem):
+    """A site answered with an error."""
+
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
 def call(url, headers=None, body=None, kind=None):
     h = {"User-Agent": AGENT}
     h.update(headers or {})
@@ -35,7 +43,7 @@ def call(url, headers=None, body=None, kind=None):
     except urllib.error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")[:500]
         hint = " (is the key right?)" if e.code in (401, 403) else ""
-        raise Problem("%s answered %d%s: %s" % (url.split("/")[2], e.code, hint, text))
+        raise Refused(e.code, "%s answered %d%s: %s" % (url.split("/")[2], e.code, hint, text))
     except (urllib.error.URLError, OSError) as e:
         raise Problem("Can't reach %s: %s" % (url.split("/")[2], getattr(e, "reason", e)))
 
@@ -51,6 +59,40 @@ def set_key(site, value):
 
 def key(site):
     return KEYS.get(site) or os.environ.get(site.upper() + "_TOKEN", "").strip()
+
+
+def modrinth(path):
+    """Reads from Modrinth, with the key if there is one: without it, projects that aren't public don't exist."""
+    return call(MODRINTH + path, {"Authorization": key("modrinth")} if key("modrinth") else {})
+
+
+def project_id(site, value):
+    """The id or short name out of whatever was typed: also a link to the project's page."""
+    value = str(value or "").strip().split("?")[0].split("#")[0].rstrip("/")
+    if site == "modrinth":
+        m = re.search(r"modrinth\.com/[a-z]+/([^/]+)", value)
+        value = m.group(1) if m else value
+        if value and not re.match(r"^[\w!@$()`.+,\"\-']{3,64}$", value):
+            raise Problem("%r is not a Modrinth project id" % value)
+    elif value and not value.isdigit():
+        raise Problem("The CurseForge project id is a number. It is under About Project on the mod's CurseForge page.")
+    return value
+
+
+def find_modrinth(name):
+    """(the project's real id, file names already there), or a Problem that says what to do."""
+    try:
+        real = modrinth("/project/" + name)["id"]
+        return real, {f["filename"] for v in modrinth("/project/%s/version" % real) for f in v["files"]}
+    except Refused as e:
+        if e.code not in (401, 403, 404):
+            raise
+        if not key("modrinth"):
+            raise Problem("Modrinth shows no public project called %s. If it is still a draft or in review, set the "
+                          "Modrinth key in the Upload step and make the plan again." % name)
+        raise Problem("Modrinth shows no project called %s to this key. Check that the key is allowed Read projects, "
+                      "Read versions and Create versions, that it belongs to an account that owns the project, and that "
+                      "the id under Settings is right." % name)
 
 
 # ---- version ranges ----------------------------------------------------------------------------------------------
@@ -137,7 +179,7 @@ def cf_done(profile):
 
 def plan(profile):
     """What an upload would do, jar by jar, oldest Minecraft first."""
-    up = profile.get("upload", {})
+    up = {k: project_id(k, profile.get("upload", {}).get(k)) for k in ("modrinth", "curseforge")}
     folder = jars_dir(profile)
     notes, jobs = [], []
     if not up.get("modrinth") and not up.get("curseforge"):
@@ -148,11 +190,16 @@ def plan(profile):
     releases = [r["version"] for r in call(MODRINTH + "/tag/game_version")
                 if r["version_type"] == "release" and re.match(r"^\d+(\.\d+)+$", r["version"])]
     there = set()
-    if up.get("modrinth"):
-        for v in call("%s/project/%s/version" % (MODRINTH, up["modrinth"])):
-            there.update(f["filename"] for f in v["files"])
+    if up["modrinth"]:
+        try:
+            up["modrinth"], there = find_modrinth(up["modrinth"])
+        except Problem as e:
+            if not up["curseforge"]:
+                raise
+            notes.append("Nothing goes to Modrinth this time. " + str(e))
+            up["modrinth"] = ""
     done = cf_done(profile)
-    pages = up.get("pages", {})
+    pages = profile.get("upload", {}).get("pages", {})
     for f in sorted(folder.glob("*.jar")):
         m = JAR.match(f.name)
         if not m or not m.group("mc").startswith("mc"):
@@ -187,7 +234,7 @@ def plan(profile):
     mods = {j["version"] for j in jobs}
     if len(mods) > 1:
         notes.append("The jars are from different mod versions: %s." % ", ".join(sorted(mods)))
-    return {"id": uuid.uuid4().hex, "jobs": jobs, "notes": sorted(set(notes)), "changelog": text}
+    return {"id": uuid.uuid4().hex, "projects": up, "jobs": jobs, "notes": sorted(set(notes)), "changelog": text}
 
 
 def multipart(json_name, value, path):
@@ -204,7 +251,7 @@ def multipart(json_name, value, path):
 
 def upload(profile, the_plan, job, sites, channel="release"):
     """Carries out a plan the person has seen. Stops at the first refusal; running again goes on from there."""
-    up, folder = profile["upload"], jars_dir(profile)
+    up, folder = the_plan["projects"], jars_dir(profile)
     if channel not in ("release", "beta", "alpha"):
         raise Problem("Unknown release type")
     text = the_plan["changelog"]
@@ -222,7 +269,7 @@ def upload(profile, the_plan, job, sites, channel="release"):
     ids, cf = {}, {}
     if "modrinth" in sites:
         for slug in {n["modrinth"] for j in the_plan["jobs"] if j["modrinth"] for n in j["needs"] if n.get("modrinth")}:
-            ids[slug] = call("%s/project/%s" % (MODRINTH, slug))["id"]
+            ids[slug] = modrinth("/project/" + slug)["id"]
     if "curseforge" in sites:
         h = {"X-Api-Token": key("curseforge")}
         types = {t["id"]: t["slug"] for t in call(CURSEFORGE + "/game/version-types", h)}

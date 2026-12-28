@@ -83,6 +83,10 @@ class ManagerTest(unittest.TestCase):
         self.job = Quiet()
 
     def tearDown(self):
+        for jar in models.Game.opened.values():     # Windows doesn't delete files that are open
+            if jar:
+                jar.close()
+        models.Game.opened.clear()
         self.tmp.cleanup()
 
     def version(self, v, loader, files):

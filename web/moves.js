@@ -170,9 +170,12 @@ class MovesView {
     } else if (kind === 7) for (const axis of [0, 1, 2]) this.round([x, y, z], s[4], rgb(s[5]), 0.25, axis);
   }
   floor(t) {
-    const R = this.record, n = 2 * R.reach + 1, css = getComputedStyle(this.canvas), shade = k => { const v = css.getPropertyValue(k).trim(); return [...rgb(parseInt(v.slice(1), 16)), 1]; }, two = [shade("--check1"), shade("--check2")];
+    const R = this.record, n = 2 * R.reach + 1, css = getComputedStyle(this.canvas), shade = k => { const v = css.getPropertyValue(k).trim(); return [...rgb(parseInt(v.slice(1), 16)), 1]; }, two = [shade("--check1"), shade("--check2")], bare = shade("--bare");
     const spot = i => [Math.floor(i / n) - R.reach, i % n - R.reach, R.floor[i]];
-    for (let i = 0; i < R.floor.length; i++) if (R.floor[i] > -900) { const [x, z, y] = spot(i); this.quad([x - 0.5, y, z - 0.5], [x + 0.5, y, z - 0.5], [x + 0.5, y, z + 0.5], [x - 0.5, y, z + 0.5], two[(x + z) & 1]); }
+    for (let i = 0; i < R.floor.length; i++) {
+      const [x, z, h] = spot(i), gap = h < -900, y = gap ? 0 : h;                     // where nobody can stand it is plain, so that nothing under the ground shows through
+      if (Math.hypot(x, z) <= R.reach + 0.4) this.quad([x - 0.5, y, z - 0.5], [x + 0.5, y, z - 0.5], [x + 0.5, y, z + 0.5], [x - 0.5, y, z + 0.5], gap ? bare : two[(x + z) & 1]);
+    }
     if (!this.show.floor) return;
     const met = new Map();
     for (const [when, place, air] of this.move.hits) { const age = t - when; if (this.show.all || age >= 0 && age < 7) { const m = met.get(place) || [0, 0]; m[air] = Math.max(m[air], this.show.all ? age >= 0 && age < 7 ? 1 : 0.55 : 1 - age / 9); met.set(place, m); } }

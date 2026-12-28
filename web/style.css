@@ -1,6 +1,6 @@
 :root {
   --bg: #f3f4f1; --panel: #ffffff; --line: #d9dcd5; --ink: #1d2126; --dim: #626a73; --accent: #a85f00;
-  --on-accent: #ffffff; --good: #1d7a5f; --bad: #b3362b; --check1: #e6e8e2; --check2: #f6f7f4; --hover: #eceee8;
+  --on-accent: #ffffff; --good: #1d7a5f; --bad: #b3362b; --check1: #e6e8e2; --check2: #f6f7f4; --bare: #cfd3ca; --hover: #eceee8;
   --wind: #e0a93a; --strike: #d5473c; --rest: #5f9fd0;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   color-scheme: light;
@@ -8,7 +8,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #16191e; --panel: #1f242b; --line: #323943; --ink: #e8eaed; --dim: #98a1ad; --accent: #e9a23b;
-    --on-accent: #1a1408; --good: #67c4a7; --bad: #f08a7c; --check1: #2a3038; --check2: #232930; --hover: #282e37;
+    --on-accent: #1a1408; --good: #67c4a7; --bad: #f08a7c; --check1: #2a3038; --check2: #232930; --bare: #191d22; --hover: #282e37;
     color-scheme: dark;
   }
 }

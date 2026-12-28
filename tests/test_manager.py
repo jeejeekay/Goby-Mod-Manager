@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import layout, models, pixels, publish, release, server, store  # noqa: E402
+from manager import layout, models, pixels, publish, recordings, release, server, store  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -450,6 +450,25 @@ class ManagerTest(unittest.TestCase):
             web.shutdown()
             web.server_close()
             publish.KEYS.clear()
+
+    # ---- recordings ----
+    def test_recordings_come_from_the_newest_version_that_has_them(self):
+        old, new = (Path(d) for _, d in (layout.repos(self.profile["path"])[0], layout.repos(self.profile["path"])[-1]))
+        own = self.store.mods_dir / "Demo" / "recordings"
+        self.assertEqual(recordings.listing(self.profile, own), [])
+        put(old / "tools/recordings/helper.moves.json.gz", b"old")
+        put(old / "tools/recordings/other.moves.json.gz", b"other")
+        put(old / "tools/recordings/bad name.moves.json.gz", b"x")
+        put(new / "tools/recordings/helper.moves.json.gz", b"new")
+        found = {r["name"]: r["version"] for r in recordings.listing(self.profile, own)}
+        self.assertEqual(found, {"helper": new.name, "other": old.name})
+        self.assertEqual(recordings.packed(self.profile, own, new.name, "helper"), b"new")
+        put(own / "helper.moves.json.gz", b"own")
+        self.assertEqual(recordings.packed(self.profile, own, new.name, "helper"), b"own")
+        self.assertEqual(len(recordings.listing(self.profile, own)), 2)
+        for v, n in ((new.name, "other"), (new.name, "../helper"), ("9.9", "helper")):
+            with self.assertRaises(store.Problem):
+                recordings.packed(self.profile, own, v, n)
 
     # ---- server ----
     def test_other_websites_are_refused(self):

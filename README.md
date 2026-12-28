@@ -7,6 +7,8 @@ your PC, in your browser.
   program. Every save is kept in a history you can go back to.
 - **On the model:** hover over a sprite and press **Model** to see it on what it's for, turned any way you like: armor on a
   body (each piece can be switched off), items, blocks and any other model file. It follows along each time you save.
+- **Moves:** plays recorded moves of a mod's creatures in 3D, with the boxes that can be hit, warnings, and which spots of
+  the floor each blow meets. Slow it down, step through it, turn it.
 - **Export:** puts changed art into every version and loader at once. Only files that differ are written. If something
   was changed in the mod's own folders, it asks which one to keep instead of writing over it.
 - **Release:** update from git, build with the right Java for each Minecraft version, commit and push, and upload to
@@ -66,6 +68,27 @@ differently in some versions is kept separately, under `only-<version>`.
 
 Colours are lit softly so the shape can be read. Enchantment shine, trims and dyes aren't shown.
 
+## Moves of creatures
+
+The **Moves** tab shows up when there are recordings: in `mods/<mod>/recordings` in the data folder, or in a version's folder
+in `tools/recordings` (`recordings` in the mod's settings names another folder). A mod makes them itself, in the game, for example in a test run. Textures aren't in them: they come
+from the mod's art, so a texture you save shows on the moving creature right away.
+
+`<creature>.moves.json.gz` is packed JSON. Lengths are in blocks from the middle of the room, y is up, 20 ticks are a second.
+
+| Field | What it is |
+|---|---|
+| `format`, `name` | `1`, and the creature's name |
+| `reach`, `floor` | The floor goes from `-reach` to `reach`: heights for each x, and in it each z. `-999` = no floor |
+| `meshes` | `{"texture": "demo:textures/entity/helper.png", "faces": [x, y, z, u, v, ...]}`, four corners to a face, u and v from 0 to 1. Or `"colour": 0xRRGGBB` in place of a texture; `-2`: each corner's `u` is its colour |
+| `moves` | `move`, `take` (its name), `phase` (from 0), `ticks`, and the lists below |
+| `stages` | `[stage, first tick]`: 0 winding up, 1 striking, 2 recovering, 3 over |
+| `prey` | Where the one it goes for stands, for each tick |
+| `hits` | `[tick, place in floor, 1 if in the air, damage x 10]` for everyone a blow meets, standing or in mid-jump |
+| `boxes` | For each tick (`0` = as before): `[kind, x, y, z, x, y, z]`. 0 the creature, 1 something thrown, 2 a helper |
+| `shapes` | For each tick (`0` = as before): `[0, x, y, z, radius, done, side, breaks shields]` a spot, `[1, x, y, z, radius, height]` a ring, `[2, x, y, z, along x, along z, half width, done, gone, breaks]` a strip, `[3, x, y, z, radius, way, half angle, done, turns, breaks]` a slice, `[4, x, y, z, way x, way z, half width, height]` a wall, `[5, x, y, z, radius]` a pool, `[6, x, y, z, x, y, z, width, on, colour]` a beam, `[7, x, y, z, radius, colour]` a ball |
+| `nodes` | The pieces: `[mesh, first tick, ticks, numbers, steps]`. 13 rows of 16-bit numbers in base64, each as its difference from the tick before: the 3x3 matrix column by column (x 4096), x, y, z (x 256), and a 15-bit colour. `-32768` = not there. `steps` can be left out: one byte in base64 for each number of a row, how many ticks after the one before it is; in between, the piece goes straight on |
+
 ## Your data
 
 Settings, art, history and logs are in `ModManagerData`, next to this repository's folder. Set `MOD_MANAGER_DATA` to
@@ -95,6 +118,7 @@ The page only answers this PC, and only requests made by the page itself.
 | `extra_roots` | Other folders to treat as art: `[{"name": "models", "path": "src/main/models", "types": [".json"]}]` |
 | `hide` | Art to leave out, as patterns: `["textures/item/*_old.png"]` |
 | `preview` | Shapes for textures whose shape is in code (see above) |
+| `recordings` | Folder with recorded moves, if not `tools/recordings` (see above) |
 | `shine` | Animation frames made from a sprite when it is exported (see `shine` in `manager/pixels.py`) |
 | `upload` | `{"modrinth": "id", "curseforge": "id", "pages": {"helper": "helper-mod"}}`. `pages` gives the page of each required mod. The Modrinth id can also be the short name or link of the page. Drafts and projects in review are only found with a key that may read projects and versions |
 

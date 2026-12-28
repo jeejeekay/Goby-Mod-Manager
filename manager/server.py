@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import layout, models, publish, release
+from . import layout, models, publish, recordings, release
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes
 
@@ -150,6 +150,7 @@ class App:
         builds = [{"version": v, "loaders": [l for l, _ in layout.loader_projects(d)]} for v, d in layout.repos(p["path"])]
         return {"key": k, "profile": p, "imported": a.state["imported"], "builds": builds,
                 "changelog": publish.changelog(p) if Path(p["path"]).is_dir() else "",
+                "recordings": recordings.listing(p, self.store.mods_dir / k / "recordings"),
                 "has_tests": bool(p.get("test_tasks") or p.get("test_tasks_in_build"))}
 
     def get_assets(self, q):
@@ -297,11 +298,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body, kind="application/json", keep=False):
+    def reply(self, code, body, kind="application/json", keep=False, packed=False):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", kind + ("; charset=utf-8" if kind.startswith(("text", "application/json")) else ""))
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=31536000, immutable" if keep else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -351,6 +354,13 @@ class Handler(BaseHTTPRequestHandler):
             except (Problem, KeyError):
                 data = None
             return self.reply(200 if data else 404, data or b"", "image/png")
+        if u.path == "/api/recording":
+            try:
+                data = recordings.packed(self.app.store.profile(q["mod"]), self.app.store.mods_dir / q["mod"] / "recordings",
+                                         q["version"], q["name"])
+            except (Problem, KeyError) as e:
+                return self.reply(404, {"error": str(e)})
+            return self.reply(200, data, packed=True, keep=bool(q.get("stamp")))
         if u.path.startswith("/api/"):
             fn = getattr(self.app, "get_" + u.path[5:], None)
             return self.answer(fn, q) if fn else self.reply(404, {"error": "?"})

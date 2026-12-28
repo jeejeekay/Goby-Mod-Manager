@@ -72,17 +72,19 @@ async function pick(key, tab) {
 }
 
 // ---- pages -----------------------------------------------------------------------------------------------------
-const TABS = { sprites: "Sprites", changes: "Changes", release: "Release", settings: "Settings" };
+const TABS = { sprites: "Sprites", moves: "Moves", changes: "Changes", release: "Release", settings: "Settings" };
 async function draw() {
   const m = $("main");
   if (!S.key) return m.replaceChildren(...addPage());
+  const has = S.mod.recordings && S.mod.recordings.length;                      // moves only show up for mods that recorded some
+  if (S.tab === "moves" && !has) S.tab = "sprites";
   const head = h("div", { class: "top" }, h("h1", {}, S.mod.profile.name),
-    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) =>
+    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).filter(([k]) => k !== "moves" || has).map(([k, t]) =>
       h("button", { role: "tab", "aria-selected": String(S.tab === k), onclick: act(async () => { S.tab = k; await draw(); }) },
         t + (k === "changes" && changed().length ? " (" + changed().length + ")" : "")))));
   const stale = S.stale ? h("div", { class: "note" }, "The manager was updated while running. Close its window and run start.bat again.") : null;
   const body = !S.mod.imported && (S.tab === "sprites" || S.tab === "changes") ? importPage()
-    : await { sprites: spritesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
+    : await { sprites: spritesPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
   m.replaceChildren(...[head, stale, ...[body].flat(3)].filter(Boolean));
 }
 const changed = () => S.assets.filter(a => a.change);
@@ -352,6 +354,7 @@ async function refresh(force) {
     if (S.sprite.mode === "model") await drawModel(); else $("stage").replaceChildren(picture(S.sprite.id, (S.assets.find(x => x.id === S.sprite.id) || {}).hash, "big"));
     await drawAbout();
   }
+  if (S.tab === "moves" && M.view && M.view.where) M.view.art();
   const typing = document.activeElement && document.activeElement.matches("input, textarea");
   if ((S.tab === "sprites" || S.tab === "changes") && !typing && !$("main").querySelector("table")) { const at = $("main").scrollTop; await draw(); $("main").scrollTop = at; }
 }

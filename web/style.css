@@ -1,6 +1,7 @@
 :root {
   --bg: #f3f4f1; --panel: #ffffff; --line: #d9dcd5; --ink: #1d2126; --dim: #626a73; --accent: #a85f00;
   --on-accent: #ffffff; --good: #1d7a5f; --bad: #b3362b; --check1: #e6e8e2; --check2: #f6f7f4; --hover: #eceee8;
+  --wind: #e0a93a; --strike: #d5473c; --rest: #5f9fd0;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   color-scheme: light;
 }
@@ -89,8 +90,19 @@ td, th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical
 #drawer .big { width: 100%; aspect-ratio: 1; margin: 12px 0; }
 .pic canvas.model { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; } .pic canvas.model:active { cursor: grabbing; }
 #stage > .bar { margin-bottom: 0; min-height: 36px; }
+.player { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 18px; align-items: start; }
+.moves { display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 150px); overflow-y: auto; }
+.moves button { display: flex; justify-content: space-between; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 10px; }
+.moves button[aria-current=true] { background: var(--hover); font-weight: 600; box-shadow: inset 3px 0 var(--accent); } .moves .dim { font-weight: 400; font-size: 13px; white-space: nowrap; }
+.pic.wide { width: 100%; height: clamp(300px, calc(100vh - 360px), 900px); background: var(--panel); border: 1px solid var(--line); }
+.pic.wide { position: relative; } .looks { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; } .looks button { padding: 3px 9px; font-size: 13.5px; }
+.time { position: relative; padding-top: 12px; margin: 8px 0 12px; } .time input { width: 100%; margin: 0; display: block; }
+.track { position: absolute; left: 8px; right: 8px; top: 0; height: 9px; } .track span { position: absolute; top: 0; bottom: 0; border-radius: 2px; border-right: 2px solid var(--bg); } .track i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+.keys { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13.5px; margin-bottom: 8px; } .key { display: inline-flex; gap: 7px; align-items: center; } .key b { width: 14px; height: 14px; border: 2px solid; border-radius: 2px; }
+.key .teal { color: #1fa88f; } .key .orange { color: #ed8f1a; } .key .violet { color: #8c6be0; } .key .blue { color: #4080f2; } .key .full { color: #e0382e; background: currentColor; } .key .frame { color: #e0382e; } .key .high { color: #db3db8; }
 .old { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); } .old .pic { width: 56px; height: 56px; }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 8px; max-width: 80vw; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 3; white-space: pre-line; }
 #toast.on { opacity: 1; }
 @media (max-width: 800px) { body { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; } #side { grid-row: auto; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .player { grid-template-columns: 1fr; } .moves { flex-direction: row; max-height: none; overflow-x: auto; } .moves button { white-space: nowrap; }
   #side .title { display: none; } #side .mod { width: auto; white-space: nowrap; } #side .add { margin: 0; white-space: nowrap; } #job { grid-column: 1; } #main { padding: 16px; } .change { grid-template-columns: 72px 16px 72px 1fr; } .change .pic { width: 72px; height: 72px; } .fields { grid-template-columns: 1fr; } }

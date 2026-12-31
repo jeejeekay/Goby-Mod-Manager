@@ -107,6 +107,8 @@ class App:
         with self.lock:
             if key not in self.hubs:
                 self.hubs[key] = github.Github(a)
+                if self.hubs[key].now["when"] and "made" not in self.hubs[key].now:
+                    self.hubs[key].refresh()
             return self.hubs[key]
 
     def start(self, title, work):
@@ -176,9 +178,20 @@ class App:
 
     def get_changes(self, q):
         a = self.art(q["mod"])
-        out = {"changes": a.look()}
+        hub = self.hub(q["mod"])
+        out = {"changes": [dict(c, modified=hub.modified(c["id"], c["hash"], a.master / c["id"])[0]) for c in a.look()]}
         if q.get("outside"):
-            out["outside"] = [{"id": i, "hash": h, "targets": ts} for i, f in a.outside().items() for h, ts in f.items()]
+            out["outside"], targets, found = [], a.targets(), a.outside()
+            pulled = {(i, h) for i, f in a.state["incoming"].items() for h in f}
+            if any(h[:12] not in hub.now.get("made", {}).get(i, {}) for i, h in pulled):
+                hub.refresh()       # another program pulled: look up when these were made
+            for i, f in found.items():
+                for h, ts in f.items():
+                    where = "github" if (i, h) in pulled else "textures" if ts == ["folder"] else "versions"
+                    file = None if where == "github" else a.place(targets, ts[0], a.state["assets"][i]["places"][ts[0]])
+                    date, title = hub.modified(i, h, file)
+                    out["outside"].append({"id": i, "hash": h, "targets": ts, "from": where, "date": date, "title": title,
+                                           "mine_date": hub.modified(i, a.file_hash(a.master / i), a.master / i)[0]})
         return out
 
     def get_history(self, q):

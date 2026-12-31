@@ -152,7 +152,7 @@ async function langChanges() {
   const settle = (c, take) => act(async () => { await langDo({ do: "settle", file: c.file, key: c.key, text: c.text, take }); await draw(); });
   const text = t => t == null ? h("em", { class: "dim" }, "not there") : t.startsWith(RAW) ? t.slice(1) : t;
   const ask = L.data.conflicts.map(c => h("div", { class: "wording" }, h("div", {}, h("code", {}, c.key), h("div", { class: "dim" }, c.file + ", in " + c.targets.join(", "))),
-    h("div", {}, h("div", { class: "dim" }, "Mine"), text(c.mine)), h("div", {}, h("div", { class: "dim" }, "Theirs"), text(c.text)), h("div", { class: "bar" }, h("button", { onclick: settle(c, false) }, "Keep mine"), h("button", { onclick: settle(c, true) }, "Take theirs"))));
+    h("div", {}, h("div", { class: "dim" }, "Manager's copy"), text(c.mine)), h("div", {}, h("div", { class: "dim" }, "In the mod's files"), text(c.text)), h("div", { class: "bar" }, h("button", { onclick: settle(c, false) }, "Keep the manager's copy"), h("button", { onclick: settle(c, true) }, "Use the mod's files"))));
   const mine = L.data.groups.flatMap(g => g.rows.flatMap(r => Object.entries(r.changed).map(([c, was]) => {
     const own = Object.entries(r.over[c] || {});
     return h("div", { class: "wording" }, h("div", {}, h("code", {}, r.key), h("div", { class: "dim" }, g.id + " " + c)), h("div", {}, text(was)), h("div", {}, text(r.text[c]), own.map(([s, t]) => h("div", { class: "dim" }, s + ": ", text(t)))),

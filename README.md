@@ -48,11 +48,15 @@ differently in some versions is kept separately, under `only-<version>`.
 
 **Pull** on the Sprites tab gets the newest of every version (code too: git can't get only a part) and compares:
 
-- **Newer on GitHub:** someone pushed another version, and you didn't change yours. Use it, or keep yours, for one or all.
-- **Changed in both places:** you changed it too, so look before choosing. Both versions stay in the history.
-- **Not on GitHub yet:** your changes, next to what GitHub has. **Push** exports these and commits only sprites; code and
+- **Newer on GitHub:** someone pushed another version, and the one on your PC is an older one from GitHub.
+- **Changed on this PC and on GitHub:** you changed it too, so look before choosing.
+- **Waiting to be pushed:** your changes, next to what GitHub has. **Push** exports these and commits only sprites; code and
   texts stay out of it. It pulls first, and stops if GitHub has something newer to choose about.
-- **New from the last pull:** sprites that weren't here before.
+- **New files from the last pull:** sprites that weren't on this PC before.
+
+Each picture says where it is (**On this PC** or **On GitHub**) and when it was changed. For the first two groups you choose
+**Keep the PC version** or **Use the GitHub version**, for one or all; both stay in the history. The date on GitHub is that of
+the commit. A sprite on the PC that came from GitHub earlier shows the date it had there, not the day it was copied.
 
 A picture that was only saved again by another program doesn't count as different. If a version can't be updated (your own
 code is in the way, say), it is still compared. Export never writes over a sprite that came in from GitHub, also when

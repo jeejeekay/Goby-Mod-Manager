@@ -132,7 +132,15 @@ function spritesPage() {
 }
 
 // ---- pull, compare, push ---------------------------------------------------------------------------------------
-const HUB = { newer: "newer on GitHub", both: "changed in both places", send: "not on GitHub yet", arrived: "new from the last pull" };
+const HUB = { newer: "newer on GitHub", both: "changed on this PC and on GitHub", send: "waiting to be pushed", arrived: "new files from the last pull" };
+const HUB_ABOUT = {
+  newer: "Someone changed these on GitHub. The version on this PC is an older one from GitHub.",
+  both: "The version on this PC and the one on GitHub were each changed, so look before choosing.",
+  send: "The version on this PC replaces the one on GitHub when you press Push.",
+  arrived: "These weren't on this PC before the last pull." };
+/* A picture with where it comes from and when it was changed. */
+const dated = s => { const d = new Date(s * 1000); return d.toLocaleString([], { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }), hour: "numeric", minute: "2-digit" }); };
+const version = (pic, from, date) => h("figure", {}, pic, h("figcaption", {}, h("strong", {}, from), date ? h("span", {}, "Modified", h("br"), dated(date)) : null));
 const hubRows = kind => S.github.rows.filter(r => r.kind === kind);
 function hubPanel() {
   const g = S.github, n = { newer: hubRows("newer").length, both: hubRows("both").length, send: hubRows("send").length, arrived: g.arrived.length }, ask = n.newer + n.both;
@@ -143,26 +151,25 @@ function hubPanel() {
     onclick: ev => run({ do: "push", message: S.pushText })(ev) }, n.send ? "Push " + count(n.send, "sprite") : "Push");
   const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(x => String(x).padStart(2, "0")).join("-");
   const state = !g.when ? "Pull to see how your sprites compare with the ones on GitHub." : (ask + n.send ? "Compared " : "The same as on GitHub, compared ") + g.when.replace(today + " ", "today at ");
-  const pair = (r, left, right) => [h("figure", {}, left, h("figcaption", {}, r.kind === "send" ? "GitHub" : "Here")), h("span", { class: "arrow" }, r.kind === "send" ? "\u2192" : "or"), h("figure", {}, right, h("figcaption", {}, r.kind === "send" ? "Here" : "GitHub"))];
   const none = text => h("div", { class: "pic" }, h("span", { class: "kind" }, text));
   const open = !S.hub ? null : S.hub === "arrived" ? h("div", { class: "grid small" }, g.arrived.map(id => S.assets.find(a => a.id === id)).map(tile)) : [
     S.hub === "send" ? h("div", { class: "bar" }, h("input", { type: "text", size: 40, placeholder: "Update textures", "aria-label": "What changed", value: S.pushText || "", oninput: e => { S.pushText = e.target.value; } }), h("span", { class: "dim" }, "What changed (optional)"))
-      : n[S.hub] > 1 ? h("div", { class: "bar" }, h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: true }) }, "Use GitHub's for all " + n[S.hub]), h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: false }) }, "Keep mine for all " + n[S.hub])) : null,
-    hubRows(S.hub).map(r => { const theirs = r.hash ? picture(r.id, r.hash) : none("not there"), mine = picture(r.id, r.mine);
-      return h("div", { class: "change" }, r.kind === "send" ? pair(r, theirs, mine) : pair(r, mine, theirs),
-        h("div", { class: "id" }, h("code", {}, r.id), h("div", { class: "dim" }, r.targets.length ? whereText(r.targets, [...new Set(S.github.rows.flatMap(x => x.targets).concat(Object.keys(S.mod.builds).flatMap(i => S.mod.builds[i].loaders.map(l => S.mod.builds[i].version + "/" + l))))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) : "In no version yet")),
+      : n[S.hub] > 1 ? h("div", { class: "bar" }, h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: true }) }, "Use the GitHub version for all " + n[S.hub]), h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: false }) }, "Keep the PC version for all " + n[S.hub])) : null,
+    hubRows(S.hub).map(r => { const theirs = r.hash ? picture(r.id, r.hash) : none("not there yet"), mine = picture(r.id, r.mine);
+      return h("div", { class: "change" }, version(mine, "On this PC", r.mine_date), h("span", { class: "arrow" }, r.kind === "send" ? "\u2192" : "or"), version(theirs, "On GitHub", r.date),
+        h("div", { class: "id" }, h("code", {}, r.id), r.title ? h("div", {}, "Last change on GitHub: \u201c" + r.title + "\u201d") : null, h("div", { class: "dim" }, r.targets.length ? "Differs in Minecraft " + whereText(r.targets, [...new Set(S.github.rows.flatMap(x => x.targets).concat(Object.keys(S.mod.builds).flatMap(i => S.mod.builds[i].loaders.map(l => S.mod.builds[i].version + "/" + l))))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) : "In no version yet")),
         h("div", { class: "bar" }, r.kind === "send" ? h("button", { onclick: act(() => post("open", { id: r.id })) }, "Open folder")
-          : [h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: false }) }, "Keep mine"), h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: true }) }, "Use GitHub's")])); })];
+          : [h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: false }) }, "Keep the PC version"), h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: true }) }, "Use the GitHub version")])); })];
   return h("section", { class: "hub" + (ask ? " ask" : ""), "aria-label": "GitHub" }, h("div", { class: "bar" }, h("strong", {}, "GitHub"), h("span", { class: "dim" }, state),
     h("span", { class: "grow" }), h("button", { class: g.when ? "" : "main", title: "Gets the newest of every version from GitHub, code too, and compares the sprites", onclick: run({ do: "pull" }) }, "Pull"), push),
     Object.keys(HUB).some(k => n[k]) ? h("div", { class: "bar" }, Object.keys(HUB).filter(k => n[k]).map(k => h("button", { "aria-pressed": String(S.hub === k), onclick: act(async () => { S.hub = S.hub === k ? null : k; await draw(); }) }, h("strong", {}, n[k]), " " + HUB[k]))) : null,
-    g.missing.length ? h("p", { class: "dim" }, "Not compared, because the branch isn't on GitHub: " + g.missing.join(", ")) : null, open);
+    g.missing.length ? h("p", { class: "dim" }, "Not compared, because the branch isn't on GitHub: " + g.missing.join(", ")) : null, S.hub ? h("p", {}, HUB_ABOUT[S.hub]) : null, open);
 }
 async function exportNow() { await L.saving; await post("run", { steps: ["export"] }); openJob(); }
 function tile(a) {
   const name = a.id.slice(a.id.lastIndexOf("/") + 1);
   const hub = S.github.rows.find(r => r.id === a.id);
-  return h("div", { class: "tile" + (a.change ? " changed" : "") }, hub ? h("span", { class: "mark " + hub.kind, title: "This sprite is " + HUB[hub.kind] }, { newer: "GitHub newer", both: "both changed", send: "not pushed" }[hub.kind]) : null,
+  return h("div", { class: "tile" + (a.change ? " changed" : "") }, hub ? h("span", { class: "mark " + hub.kind, title: "This sprite is " + HUB[hub.kind] }, { newer: "newer on GitHub", both: "changed on both", send: "not pushed" }[hub.kind]) : null,
     h("button", { class: "open", title: a.id + "\nOpen its folder", onclick: act(() => post("open", { id: a.id })) },
       picture(a.id, a.hash), h("span", { class: "name" }, name.replace(/\.png$/, ""))),
     h("div", { class: "more" }, /\.(png|json)$/.test(name) ? h("button", { "aria-label": name + " on its model", onclick: act(() => showSprite(a.id, "model")) }, "Model") : null,
@@ -245,24 +252,26 @@ async function drawModel() {
   await view3d.show(groups, opt);
 }
 
+/* Where a version that the manager didn't make comes from, and the button that takes it. */
+const FROM = { github: ["From GitHub", "Use the GitHub version"], versions: ["Version folder", "Use the version folder's copy"], textures: ["Textures folder", "Use the textures folder's copy"] };
 async function changesPage() {
   const [r, texts] = await Promise.all([get("changes", { outside: 1 }), langChanges()]);
   const out = [];
   if (r.outside.length) out.push(h("h2", {}, "Changed outside the manager"),
     h("p", {}, "These were changed in the mod's own folders or came in with an update from GitHub. Choose one for each before exporting. Both stay in the history."),
-    r.outside.length > 1 ? h("div", { class: "bar" }, [["Keep all mine", false], ["Take all theirs", true]].map(([t, take]) => h("button", { onclick: act(async () => {
+    r.outside.length > 1 ? h("div", { class: "bar" }, [["Keep the manager's copy for all " + r.outside.length, false], ["Use the other version for all " + r.outside.length, true]].map(([t, take]) => h("button", { onclick: act(async () => {
       for (const o of r.outside) await post("settle", { id: o.id, hash: o.hash, take }); await refresh(true);
     }) }, t))) : null,
-    r.outside.map(o => h("div", { class: "change" }, picture(o.id, (S.assets.find(a => a.id === o.id) || {}).hash), h("span", { class: "arrow" }, "or"), picture(o.id, o.hash.slice(0, 12)),
-      h("div", { class: "id" }, h("code", {}, o.id), h("div", { class: "dim" }, "In " + o.targets.join(", "))),
-      h("div", { class: "bar" }, h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: false }); await refresh(true); }) }, "Keep mine"),
-        h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: true }); await refresh(true); }) }, "Take theirs")))));
-  if (texts.ask.length) out.push(h("h2", {}, "Texts changed in two places"), h("p", {}, "You changed these here, and they were also changed in the mod's own files. Choose one for each before exporting."), ...texts.ask);
+    r.outside.map(o => h("div", { class: "change" }, version(picture(o.id, (S.assets.find(a => a.id === o.id) || {}).hash), "Manager's copy", o.mine_date), h("span", { class: "arrow" }, "or"), version(picture(o.id, o.hash.slice(0, 12)), FROM[o.from][0], o.date),
+      h("div", { class: "id" }, h("code", {}, o.id), o.from === "github" && o.title ? h("div", {}, "Last change on GitHub: \u201c" + o.title + "\u201d") : null, o.from === "textures" ? null : h("div", { class: "dim" }, "In " + o.targets.join(", "))),
+      h("div", { class: "bar" }, h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: false }); await refresh(true); }) }, "Keep the manager's copy"),
+        h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: true }); await refresh(true); }) }, FROM[o.from][1])))));
+  if (texts.ask.length) out.push(h("h2", {}, "Texts changed in two places"), h("p", {}, "You changed these in the manager, and they were also changed in the mod's own files. Choose one for each before exporting."), ...texts.ask);
   out.push(h("div", { class: "bar" }, h("h2", { class: "grow" }, "Not exported yet"), h("button", { class: "main", disabled: !r.changes.length && !texts.mine.length, onclick: act(exportNow) }, "Export")));
   if (!r.changes.length && !texts.mine.length) out.push(h("p", { class: "dim" }, "Nothing. Save a sprite or change a text and it shows up here."));
   const what = { changed: c => "Goes to " + count(c.places, "place"), "new": () => "New: goes to every version that has this folder", missing: () => "The file is gone from the art folder. The mod still has it." };
-  out.push(r.changes.map(c => h("div", { class: "change" }, c.before ? picture(c.id, c.before) : h("div", { class: "pic" }, h("span", { class: "kind" }, "new")), h("span", { class: "arrow" }, "→"),
-    c.hash ? picture(c.id, c.hash) : h("div", { class: "pic" }, h("span", { class: "kind" }, "gone")),
+  out.push(r.changes.map(c => h("div", { class: "change" }, version(c.before ? picture(c.id, c.before) : h("div", { class: "pic" }, h("span", { class: "kind" }, "not there yet")), "In the mod now"), h("span", { class: "arrow" }, "→"),
+    version(c.hash ? picture(c.id, c.hash) : h("div", { class: "pic" }, h("span", { class: "kind" }, "gone")), "Manager's copy", c.hash && c.modified),
     h("div", { class: "id" }, h("code", {}, c.id), h("div", { class: "dim" }, what[c.kind](c))),
     h("div", { class: "bar" }, c.hash ? h("button", { onclick: act(() => showSprite(c.id, "model")) }, "Model") : null, c.hash ? h("button", { onclick: act(() => post("open", { id: c.id })) }, "Open folder") : null,
       c.before ? h("button", { onclick: act(async () => { await post("restore", { id: c.id, hash: c.before }); await refresh(true); }) }, "Put back") : null))));

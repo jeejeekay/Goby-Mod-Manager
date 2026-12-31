@@ -25,22 +25,27 @@ class Repo:
     """What one version folder's branch holds on GitHub, as of the last fetch."""
 
     def __init__(self, folder):
-        self.top, self.files, self.past_ = release.top(folder), {}, None
+        self.top, self.files, self.log_ = release.top(folder), {}, None
         for line in out(self.top, "ls-tree", "-r", "-z", "--full-tree", "@{u}").split(b"\0"):
             if b"\t" in line:
                 meta, name = line.split(b"\t", 1)
                 self.files[name.decode("utf-8", "replace")] = meta.split()[2].decode()
 
     def past(self, name):
-        """Every version of a file there has been on that branch."""
-        if self.past_ is None:
-            self.past_, items = {}, out(self.top, "log", "--raw", "-z", "--no-abbrev", "--no-renames", "-m", "--first-parent",
-                                        "--format=", "@{u}").split(b"\0")
-            for meta, path in zip(items, items[1:]):
-                if meta.lstrip(b"\n").startswith(b":"):
-                    p = meta.split()
-                    self.past_.setdefault(path.decode("utf-8", "replace"), set()).update((p[2].decode(), p[3].decode()))
-        return self.past_.get(name, set())
+        """Every version of a file there has been on that branch: {hash: [when it last came in, that commit's title]}."""
+        if self.log_ is None:
+            self.log_, commit = {}, [0, ""]
+            items = iter(out(self.top, "log", "--raw", "-z", "--no-abbrev", "--no-renames", "-m", "--first-parent",
+                             "--format=%x01%ct %s", "@{u}").split(b"\0"))
+            for item in items:
+                item = item.strip(b"\n")
+                if item.startswith(b"\1"):
+                    when, _, title = item[1:].partition(b" ")
+                    commit = [int(when), title.decode("utf-8", "replace").replace("[skip ci]", "").strip()]
+                elif item.startswith(b":"):
+                    p, path = item.split(), next(items).decode("utf-8", "replace")
+                    self.log_.setdefault(path, {}).setdefault(p[3].decode(), commit)     # the newest commit comes first
+        return self.log_.get(name, {})
 
     def read(self, hashes):
         """{hash: content}, in one go."""
@@ -84,7 +89,7 @@ class Github:
                     if repo:
                         rel = f.relative_to(repo.top).as_posix()
                         where[t, root] = (repo, "" if rel == "." else rel + "/")
-            files, past, differ, asked, same = {}, {}, [], {}, {}
+            files, past, differ, asked, same, made = {}, {}, [], {}, {}, {}
             for aid, a in art.state["assets"].items():
                 mine, agreed = art.file_hash(art.master / aid), a.setdefault("github", {})
                 for t, place in a["places"].items():
@@ -97,7 +102,10 @@ class Github:
                     if raw and raw == mine:
                         agreed[t] = raw
                     elif raw and mine:
-                        old = repo.past(base + rel) - {raw, "0" * 40}
+                        log = repo.past(base + rel)
+                        old = {h: log[h] for h in log if h not in (raw, "0" * 40)}
+                        if raw in log:
+                            made.setdefault(aid, {})[raw[:12]] = log[raw]
                         differ.append((aid, a, t, place, repo, raw, mine, old))
                         asked.setdefault(repo, set()).update([raw] + ([] if agreed.get(t) == raw or mine in old else list(old)))
             blobs = {}
@@ -117,8 +125,18 @@ class Github:
                     files[t][place] = agreed[t] = mine
                     continue
                 files[t][place] = h
-                if agreed.get(t) != h and mine not in old and any(alike(aid, mine, o) for o in old):
-                    old = old | {mine}
+                if h != raw and raw[:12] in made.get(aid, {}):
+                    made[aid][h[:12]] = made[aid][raw[:12]]
+                if agreed.get(t) != h and mine not in old:
+                    twin = next((o for o in old if alike(aid, mine, o)), None)
+                    if twin:
+                        old = dict(old, **{mine: old[twin]})
+                if mine in old:
+                    made.setdefault(aid, {})[mine[:12]] = old[mine]
+                elif "folder" in a["places"]:       # the hand-made folder knows when the picture was really drawn
+                    f = art.place(targets, "folder", a["places"]["folder"])
+                    if f and art.file_hash(f) == mine:
+                        made.setdefault(aid, {})[mine[:12]] = [int(f.stat().st_mtime), ""]
                 if t not in agreed and h not in art.state["incoming"].get(aid, {}):
                     # The first look: a version that was here before needs no question.
                     if h in (a["put"].get(t), a["base"]) or mine not in old and art.has(aid, h):
@@ -128,15 +146,25 @@ class Github:
             for aid, _, _, _, _, raw, _, _ in differ:   # kept in the history, so both can be shown and either restored
                 if raw in blobs and not alike(aid, art.file_hash(art.master / aid), raw):
                     art.remember(aid, blobs[raw])
-            self.now.update(files=files, past=past, missing=missing)
+            self.now.update(files=files, past=past, missing=missing, made=made)
             self.save()
             art.save()
 
     def save(self):
         write_json(self.file, self.now)
 
+    def modified(self, aid, h, file=None):
+        """When a version was made, in seconds, and the title of the commit it came with. A file's own date can be later
+        than that (it may have been copied), so the earlier one counts."""
+        when, title = self.now.get("made", {}).get(aid, {}).get((h or "")[:12], [None, ""])
+        try:
+            own = int(file.stat().st_mtime) if file else None
+        except OSError:
+            own = None
+        return min((x for x in (when, own) if x), default=None), title
+
     def view(self, listing):
-        """{"when", "missing", "arrived", "rows": [{id, kind, hash, mine, targets}]} for the page."""
+        """{"when", "missing", "arrived", "rows": [{id, kind, hash, mine, targets, mine_date, date, title}]} for the page."""
         art, files, rows = self.art, self.now["files"], []
         with art.lock:
             for item in listing if self.now["when"] else []:
@@ -164,6 +192,9 @@ class Github:
                 if send and not theirs:
                     h = Counter(h for _, h in send).most_common(1)[0][0]
                     rows.append({"id": aid, "kind": "send", "hash": h and h[:12], "mine": mine[:12], "targets": [t for t, _ in send]})
+            for r in rows:
+                r["mine_date"] = self.modified(r["id"], r["mine"], art.master / r["id"])[0]
+                r["date"], r["title"] = self.modified(r["id"], r["hash"])
             have = {i["id"] for i in listing}
             return {"when": self.now["when"], "missing": self.now["missing"], "rows": rows,
                     "arrived": [i for i in self.now["arrived"] if i in have]}

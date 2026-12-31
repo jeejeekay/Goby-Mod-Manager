@@ -308,6 +308,8 @@ class ManagerTest(unittest.TestCase):
         with self.assertRaisesRegex(store.Problem, "Choose which to keep"):
             hub.push(self.job, "")
         row, = hub.undecided()
+        self.assertEqual(row["title"], "theirs")
+        self.assertLessEqual(row["mine_date"], row["date"])
         self.assertEqual(self.art.old(row["id"], row["hash"]), GREY)  # both can be shown
         hub.settle(row["id"], row["hash"], True)
         self.assertEqual((self.art.master / "textures/item/v.png").read_bytes(), GREY)

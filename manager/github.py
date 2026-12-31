@@ -39,9 +39,22 @@ def contents(repo, names):
 class Repo:
     """What one version folder's branch holds on GitHub, as of the last fetch."""
 
-    def __init__(self, folder):
-        self.top, self.files, self.log_ = release.top(folder), {}, None
-        for line in out(self.top, "ls-tree", "-r", "-z", "--full-tree", "@{u}").split(b"\0"):
+    kept = {}       # {top folder: Repo}: a commit never changes, so it is read once
+
+    @classmethod
+    def of(cls, folder):
+        """The Repo of a folder, or None if it follows no branch on GitHub."""
+        up = release.upstream(folder)
+        if not up:
+            return None
+        top = release.top(folder)
+        if top not in cls.kept or cls.kept[top].commit != up["commit"]:
+            cls.kept[top] = cls(top, up["commit"])
+        return cls.kept[top]
+
+    def __init__(self, top, commit):
+        self.top, self.commit, self.files, self.log_ = top, commit, {}, None
+        for line in out(self.top, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
             if b"\t" in line:
                 meta, name = line.split(b"\t", 1)
                 self.files[name.decode("utf-8", "replace")] = meta.split()[2].decode()
@@ -51,7 +64,7 @@ class Repo:
         if self.log_ is None:
             self.log_, commit = {}, [0, ""]
             items = iter(out(self.top, "log", "--raw", "-z", "--no-abbrev", "--no-renames", "-m", "--first-parent",
-                             "--format=%x01%ct %s", "@{u}").split(b"\0"))
+                             "--format=%x01%ct %s", self.commit).split(b"\0"))
             for item in items:
                 item = item.strip(b"\n")
                 if item.startswith(b"\1"):
@@ -80,8 +93,7 @@ class Github:
                 return
             targets, repos, missing = art.targets(), [], []
             work = release.work_folders(art)
-            for (label, _), repo in zip(work, release.each(work, lambda w: Repo(w[1]) if release.is_repo(w[1]) and
-                                                           release.has_upstream(w[1]) else None)):
+            for (label, _), repo in zip(work, release.each(work, lambda w: Repo.of(w[1]))):
                 if repo:
                     repos.append(repo)
                 else:

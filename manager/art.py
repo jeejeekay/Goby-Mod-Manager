@@ -6,6 +6,7 @@ can be compared with what git has). Only the master is edited; the mod's own fol
 """
 import fnmatch
 import hashlib
+import os
 import re
 import subprocess
 import threading
@@ -126,11 +127,13 @@ class Art:
         out = {}
         for target, roots in self.targets(p).items():
             for root, (folder, ok) in roots.items():
-                for f in folder.rglob("*"):
-                    rel = f.relative_to(folder).as_posix()
-                    if f.is_file() and ok(rel):
+                for at, _, names in os.walk(folder):
+                    inner = os.path.relpath(at, folder).replace(os.sep, "/")
+                    for n in names:
+                        rel = n if inner == "." else inner + "/" + n
                         aid = root + "/" + rel
-                        if not self.hidden(aid, p):
+                        if ok(rel) and not self.hidden(aid, p):
+                            f = Path(at) / n
                             out.setdefault(aid, {})[target] = (f, self.file_hash(f))
         return out
 
@@ -361,14 +364,16 @@ class Art:
                 self.save()
             return out
 
-    def pulled(self, target_paths):
-        """Notes art that a git pull changed: [(target, path)]. New files are picked up by import_art."""
+    def pulled(self, changed):
+        """Notes art that a git pull changed: {path}. New files are picked up by import_art."""
         with self.lock:
             targets = self.targets()
+            folders = {(t, root): folder.resolve() for t, roots in targets.items() for root, (folder, _) in roots.items()}
             for aid, a in self.state["assets"].items():
                 for t, place in list(a["places"].items()):
-                    f = self.place(targets, t, place)
-                    if f and (t, f.resolve()) in target_paths:
+                    root, rel = place.split("/", 1)
+                    f = folders[t, root] / rel if (t, root) in folders else None
+                    if f in changed:
                         h = self.file_hash(f)
                         if h is None:   # deleted on GitHub
                             del a["places"][t]

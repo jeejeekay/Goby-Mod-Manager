@@ -13,6 +13,7 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from manager import github, lang, layout, models, pixels, publish, recordings, release, server, store, version  # noqa: E402
@@ -342,6 +343,43 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.on_github("1.21.11", "fabric/" + tex), BLUE)
         self.art.restore("textures/item/a.png", [v["hash"] for v in self.art.versions("textures/item/a.png") if self.art.old("textures/item/a.png", v["hash"]) == RED][0])
         self.assertEqual(self.rows(hub), {"a.png": ("send", 4)})      # an old one brought back here isn't "newer there"
+
+    def test_github_is_asked_once(self):
+        """All versions in one repo, as worktrees or as clones: one question, and only what changed is fetched."""
+        everyone, mod = self.t / "one.git", self.t / "One"
+        sh("git", "init", "-q", "--bare", str(everyone))
+        for v in ("1.20.1", "1.21.11"):
+            sh("git", "push", "-q", str(everyone), "HEAD", cwd=self.mod / v)
+        sh("git", "clone", "-q", "-b", "mc/1.20.1", str(everyone), str(mod / "1.20.1"))
+        sh("git", "worktree", "add", "-q", "--track", "-b", "mc/1.21.11", str(mod / "1.21.11"), "origin/mc/1.21.11", cwd=mod / "1.20.1")
+        self.store.save_profile("One", dict(self.profile, name="One", path=str(mod)))
+        a = Art(self.store, "One")
+        a.import_art(lambda *_: None)
+        hub, tex = github.Github(a), RES + "assets/demo/textures/item/a.png"
+        self.assertEqual(release.head(mod / "1.21.11"), sh("git", "rev-parse", "HEAD", cwd=mod / "1.21.11").strip())
+        asked, real = [], release.git
+
+        def git(repo, *args, **kw):
+            if args[0] in ("fetch", "ls-remote", "push"):
+                asked.append(args[0])
+                if fail and args[0] == "ls-remote":
+                    raise store.Problem("Failed to connect to the site")
+            return real(repo, *args, **kw)
+        fail = False
+        with mock.patch.object(release, "git", git), mock.patch.object(release.time, "sleep"):
+            hub.pull(self.job)
+            self.assertEqual(asked, ["ls-remote"])
+            (a.master / "textures/item/a.png").write_bytes(BLUE)
+            asked.clear()
+            hub.push(self.job, "Blue")
+            self.assertEqual(asked, ["ls-remote", "push"])
+            for v, l in (("1.20.1", "forge"), ("1.21.11", "fabric")):
+                self.assertEqual(subprocess.run(["git", "--git-dir", str(everyone), "show", "mc/%s:%s/%s" % (v, l, tex)], capture_output=True).stdout, BLUE)
+            fail = True
+            asked.clear()
+            with self.assertRaisesRegex(store.Problem, "1.20.1, 1.21.11: Failed"):
+                hub.pull(self.job)
+            self.assertEqual(asked, ["ls-remote"] * 2)                # tried once more, not once per version
 
     def test_same_picture_saved_by_another_program(self):
         def again(data):                                              # the same pixels in another file

@@ -46,34 +46,74 @@ def root(d):
     return next((p for p in [d] + list(d.parents) if (p / ".git").exists()), None)
 
 
-def head(d):
-    """The commit a folder is at, or "". Read from git's own files, because pages ask this for every version."""
-    base = root(d)
+def git_folders(base):
+    """(the repo's own .git folder, the one it shares with its other worktrees)"""
+    own = base / ".git"
+    if own.is_file():       # a worktree or submodule: the file says where the real folder is
+        own = (base / own.read_text("utf-8").split(":", 1)[1].strip()).resolve()
+    shared = own / "commondir"
+    return own, (own / shared.read_text("utf-8").strip()).resolve() if shared.is_file() else own
+
+
+def ref_at(d, ref="HEAD"):
+    """(the commit a ref points to or "", the branch if it is HEAD). Read from git's own files, because pages ask this
+    for every version and starting git is slow."""
+    base, branch = root(d), ""
     if not base:
-        return ""
+        return "", ""
     try:
-        own = base / ".git"
-        if own.is_file():       # a worktree or submodule: the file says where the real folder is
-            own = (base / own.read_text("utf-8").split(":", 1)[1].strip()).resolve()
-        shared = own / "commondir"
-        shared = (own / shared.read_text("utf-8").strip()).resolve() if shared.is_file() else own
-        at = (own / "HEAD").read_text("utf-8").strip()
-        if at.startswith("ref:"):
-            ref, at = at[4:].strip(), ""
-            for place in (own, shared):
-                if (place / ref).is_file():
-                    at = (place / ref).read_text("utf-8").strip()
-                    break
-            else:
-                packed = shared / "packed-refs"
+        own, shared = git_folders(base)
+        name = ref
+        for _ in range(5):
+            at = next(((p / name).read_text("utf-8").strip() for p in (own, shared) if (p / name).is_file()), None)
+            if at is None:
+                packed, at = shared / "packed-refs", ""
                 for line in packed.read_text("utf-8").splitlines() if packed.is_file() else []:
-                    if line.endswith(" " + ref):
+                    if line.endswith(" " + name):
                         at = line.split()[0]
-        if re.match(r"^[0-9a-f]{40,64}$", at):
-            return at
+            if not at.startswith("ref:"):
+                break
+            name = at[4:].strip()
+            if ref == "HEAD" and name.startswith("refs/heads/"):
+                branch = name[11:]
+        if re.match(r"^[0-9a-f]{40,64}$", at) or branch and not at and not (shared / "reftable").exists():
+            return at, branch
     except (OSError, ValueError, IndexError):
         pass
-    return git(base, "rev-parse", "--verify", "-q", "HEAD", check=False).strip()
+    return git(base, "rev-parse", "--verify", "-q", ref, check=False).strip(), branch
+
+
+def head(d):
+    """The commit a folder is at, or ""."""
+    return ref_at(d)[0]
+
+
+CONFIGS = {}
+
+
+def config(d):
+    """Git's settings for a folder, asked once until the file changes."""
+    base = root(d)
+    f = git_folders(base)[1] / "config"
+    sig = f.stat().st_mtime_ns, f.stat().st_size
+    if CONFIGS.get(str(f), (None,))[0] != sig:
+        items = (i.split("\n", 1) for i in git(base, "config", "--list", "-z", check=False).split("\0") if "\n" in i)
+        CONFIGS[str(f)] = (sig, dict(items))
+    return CONFIGS[str(f)][1]
+
+
+def upstream(d):
+    """The branch on GitHub that a folder follows, as of the last fetch: remote, url, ref there, ref here, commit.
+    None if it follows none."""
+    if not root(d):
+        return None
+    branch, c = ref_at(d)[1], config(d)
+    remote, ref = c.get("branch.%s.remote" % branch), c.get("branch.%s.merge" % branch, "")
+    if not branch or not remote or not c.get("remote.%s.url" % remote) or not ref.startswith("refs/heads/"):
+        return None
+    track = "refs/remotes/%s/%s" % (remote, ref[11:])
+    at = ref_at(d, track)[0]
+    return {"remote": remote, "url": c["remote.%s.url" % remote], "ref": ref, "track": track, "commit": at} if at else None
 
 
 def is_repo(d):
@@ -111,14 +151,59 @@ def branch_name(repo, version):
 
 
 def has_upstream(d):
-    return bool(git(d, "rev-parse", "--abbrev-ref", "@{u}", check=False).strip())
+    return bool(upstream(d))
+
+
+def online(repo, *args):
+    """git for something on GitHub. A connection that fails is tried once more: that usually passes."""
+    for last in (False, True):
+        try:
+            return git(repo, *args)
+        except Problem as e:
+            if last or not re.search(r"unable to access|onnect|timed out|resolve host|early EOF|hung up|RPC failed", str(e)):
+                raise
+            time.sleep(1)
+
+
+def fetch(job, folders):
+    """Gets what is new of all these [(label, folder)] at once: GitHub is asked one time which branches changed, and only
+    those are fetched. {label: the commit there, or a Problem}"""
+    res, urls = {}, {}
+    for label, d in folders:
+        up = upstream(d)
+        urls.setdefault(up["url"], []).append((label, d, up))
+    want = {}       # folders that share one .git (worktrees) are one fetch
+    for url, items in urls.items():
+        job.check()
+        try:
+            there = dict(reversed(line.split("\t")) for line in
+                         online(items[0][1], "ls-remote", items[0][2]["remote"], *sorted({u["ref"] for _, _, u in items})).splitlines())
+        except Problem as e:
+            res.update((label, e) for label, _, _ in items)
+            continue
+        for label, d, up in items:
+            res[label] = there.get(up["ref"], up["commit"])
+            if res[label] != up["commit"]:
+                want.setdefault((str(git_folders(root(d))[1]), up["remote"]), []).append((label, d, up))
+
+    def get(item):
+        (_, remote), items = item
+        try:
+            online(items[0][1], "fetch", "--no-tags", remote, *sorted({"+%s:%s" % (u["ref"], u["track"]) for _, _, u in items}))
+            return [(label, upstream(d)["commit"]) for label, d, _ in items]
+        except Problem as e:
+            return [(label, e) for label, _, _ in items]
+    job.check()
+    for got in each(want.items(), get):
+        res.update(got)
+    return res
 
 
 def connect(art, job, versions=None):
     """Version folders that weren't cloned from GitHub (made from a bundle, say) don't know its address, or that their
     branch is already there. Takes the address from the mod's other versions, if those all agree."""
     folders = [(v, d) for v, d in layout.repos(art.profile["path"]) if is_repo(d)]
-    address = {d: git(d, "remote", "get-url", "origin", check=False).strip() for _, d in folders}
+    address = {d: config(d).get("remote.origin.url", "") for _, d in folders}
     known = {u[:-4] if u.endswith(".git") else u for u in address.values() if u}
     for v, d in folders:
         if versions and v not in versions:
@@ -128,8 +213,8 @@ def connect(art, job, versions=None):
                 continue
             git(d, "remote", "add", "origin", next(u for u in address.values() if u))
             job.log("%s: had no GitHub address; now uses the same one as the other versions" % v)
-        branch = git(d, "rev-parse", "--abbrev-ref", "HEAD").strip()
-        if branch == "HEAD" or has_upstream(d):
+        branch = ref_at(d)[1]
+        if not branch or has_upstream(d):
             continue
         there = "refs/remotes/origin/" + branch
         try:
@@ -171,29 +256,33 @@ def update(art, job, versions=None, get_new=False):
     folders = work_folders(art, versions)
     if not folders:
         raise Problem("No version folders in %s" % p["path"])
+    job.log("Asking GitHub what is new")
+    bundles = {label: Path(p["path"]) / "incoming" / (label + ".bundle") for label, _ in folders}
+    got = fetch(job, [(label, d) for label, d in folders if is_repo(d) and not bundles[label].is_file() and has_upstream(d)])
+    known = art.targets(), art.lang.folders()
     for label, d in folders:
         job.check()
         if not is_repo(d):
             problems.append("%s: not a git folder" % label)
             continue
         base = top(d)
-        before = git(d, "rev-parse", "HEAD").strip()
-        bundle = Path(p["path"]) / "incoming" / (label + ".bundle")
+        before, bundle = head(d), bundles[label]
         try:
             if bundle.is_file():
                 b = git(d, "rev-parse", "--abbrev-ref", "HEAD").strip()
                 new = "refs/remotes/incoming/" + b
                 git(d, "fetch", str(bundle), "+%s:%s" % (b, new))
-            elif has_upstream(d):
-                git(d, "fetch")
-                new = "@{u}"
+            elif label in got:
+                new = got[label]
+                if isinstance(new, Problem):
+                    raise new
             else:
                 job.log("%s: this branch isn't on GitHub yet" % label)
                 continue
-            names = [n for n in git(d, "diff", "--name-only", "-z", "--no-renames", "HEAD..." + new).split("\0") if n]
+            names = [] if new == before else [n for n in git(d, "diff", "--name-only", "-z", "--no-renames", "HEAD..." + new).split("\0") if n]
             if names:
                 coming = {(base / n).resolve() for n in names}
-                take_back(base, art.art_files(base), coming)
+                take_back(base, art.art_files(base, known=known), coming)
                 aside = version.set_aside(base, coming)
                 try:
                     git(d, "merge", "--ff-only", new)
@@ -228,15 +317,16 @@ def update(art, job, versions=None, get_new=False):
                     job.run(["git", "clone", "--branch", name, "--single-branch", url,
                              str(Path(p["path"]) / v)], p["path"])
     if changed:
-        targets = art.targets()
-        hits = {(t, f) for t, roots in targets.items() for d, _ in roots.values() for f in changed
-                if d.resolve() in f.parents}
-        art.pulled(hits)
+        art.pulled(changed)
     if art.state["imported"]:
         art.import_art(job.log)
         art.lang.sync(job.log)
     if problems:
-        raise Problem("Not updated:\n" + "\n".join(problems))
+        same = {}       # GitHub out of reach is one problem, not one per version
+        for line in problems:
+            label, why = line.split(": ", 1)
+            same.setdefault(why, []).append(label)
+        raise Problem("Not updated:\n" + "\n".join("%s: %s" % (", ".join(ls), why) for why, ls in same.items()))
 
 
 def commit_plan(art, versions=None):
@@ -261,10 +351,38 @@ def commit_plan(art, versions=None):
                 row["new"].append(name)
             else:
                 row["code"].append(name)
-        ahead = git(d, "rev-list", "--count", "@{u}..HEAD", check=False).strip()
+        up = upstream(d)
+        ahead = git(d, "rev-list", "--count", up["commit"] + "..HEAD", check=False).strip() if up and up["commit"] != head(d) else ""
         row["ahead"] = int(ahead) if ahead.isdigit() else 0
         return row
     return [r for r in each(work_folders(art, versions), look) if r]
+
+
+def push(ready):
+    """Pushes [(label, folder, files)], versions that share one .git over one connection, others several at a time.
+    [(label, files, what went wrong or None)]"""
+    groups = {}
+    for item in ready:
+        up = upstream(item[1])
+        k = (str(git_folders(root(item[1]))[1]), up["remote"]) if up else (item[0], None)
+        groups.setdefault(k, []).append((item, up))
+
+    def one(label, d, n, up):
+        try:
+            online(d, "push", *(["-u", "origin", "HEAD"] if not up else [up["remote"], "HEAD:" + up["ref"]]))
+            return label, n, None
+        except Problem as e:
+            return label, n, e
+
+    def send(items):
+        if len(items) > 1:
+            try:
+                online(items[0][0][1], "push", items[0][1]["remote"], *["%s:%s" % (head(i[1]), up["ref"]) for i, up in items])
+                return [(i[0], i[2], None) for i, _ in items]
+            except Problem:
+                pass        # one by one, to see which one GitHub doesn't take
+        return [one(*i, up) for i, up in items]
+    return [r for got in each(groups.values(), send) for r in got]
 
 
 def commit(art, job, message, versions=None, include_new=False, ci=False, sprites_only=False):
@@ -274,7 +392,8 @@ def commit(art, job, message, versions=None, include_new=False, ci=False, sprite
         raise Problem("Write a line about what changed first")
     connect(art, job, versions)
     plan = {r["label"]: r for r in commit_plan(art, versions)}
-    problems, pushed = [], 0
+    known = art.targets(), art.lang.folders()
+    problems, ready = [], []
     for label, d in work_folders(art, versions):
         job.check()
         r = plan.get(label)
@@ -284,7 +403,7 @@ def commit(art, job, message, versions=None, include_new=False, ci=False, sprite
         base = top(d)
         files = r["art"] + r["code"] + (r["new"] if include_new else [])
         if sprites_only:
-            ours = art.art_files(base, texts=False)
+            ours = art.art_files(base, texts=False, known=known)
             files = [n for n in r["art"] if (base / n).resolve() in ours]
             r["refused"], r["new"] = [], []
         for n in r["refused"]:
@@ -300,16 +419,19 @@ def commit(art, job, message, versions=None, include_new=False, ci=False, sprite
             elif not r["ahead"]:
                 job.log("%s: nothing to commit" % label)
                 continue
-            if has_upstream(d):
-                git(d, "push")
-            else:
-                git(d, "push", "-u", "origin", "HEAD")
-            pushed += 1
-            job.log("%s: %d files committed and pushed" % (label, len(files)) if files else
-                    "%s: pushed what was committed before" % label)
+            ready.append((label, d, len(files)))
         except Problem as e:
             problems.append("%s: %s" % (label, e))
             job.log("%s: failed" % label)
+    job.check()
+    pushed = 0
+    for label, n, e in push(ready):
+        if e:
+            problems.append("%s: %s" % (label, e))
+            job.log("%s: failed" % label)
+        else:
+            pushed += 1
+            job.log("%s: %d files committed and pushed" % (label, n) if n else "%s: pushed what was committed before" % label)
     if problems:
         raise Problem("Not pushed:\n" + "\n".join(problems))
     return pushed

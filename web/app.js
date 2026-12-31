@@ -58,33 +58,35 @@ function drawSide() {
   $("side").replaceChildren(h("div", { class: "title" }, "Mod manager"),
     ...S.mods.map(m => h("button", { class: "mod", "aria-current": String(m.key === S.key), onclick: act(() => pick(m.key)) },
       h("span", {}, m.name, m.found ? null : h("span", { class: "bad" }, " (folder not found)")),
-      m.changes ? h("span", { class: "count", title: count(m.changes, "changed file") + ", not exported" }, m.changes) : null)),
+      m.changes ? h("span", { class: "count", title: count(m.changes, "change") + ", not exported" }, m.changes) : null)),
     h("button", { class: "add", onclick: () => { S.key = null; S.mod = null; drawSide(); draw(); } }, "Add a mod folder"));
 }
 async function pick(key, tab) {
   S.key = key; S.tab = tab || S.tab; S.filter = ""; S.only = false;
   localStorage.setItem("mod", key);
   S.mod = await get("mod");
-  S.assets = S.mod.imported ? (await get("assets")).assets : [];
+  const now = S.mod.imported ? await get("assets") : { assets: [], lang: null };
+  S.assets = now.assets; S.lang = now.lang;
   S.rel = { steps: { update: true, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "" };
   $("drawer").hidden = true;
   drawSide(); await draw();
 }
 
 // ---- pages -----------------------------------------------------------------------------------------------------
-const TABS = { sprites: "Sprites", moves: "Moves", changes: "Changes", release: "Release", settings: "Settings" };
+const TABS = { sprites: "Sprites", lang: "Languages", moves: "Moves", changes: "Changes", release: "Release", settings: "Settings" };
 async function draw() {
   const m = $("main");
+  await L.saving;
   if (!S.key) return m.replaceChildren(...addPage());
   const has = S.mod.recordings && S.mod.recordings.length;                      // moves only show up for mods that recorded some
   if (S.tab === "moves" && !has) S.tab = "sprites";
   const head = h("div", { class: "top" }, h("h1", {}, S.mod.profile.name),
     h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).filter(([k]) => k !== "moves" || has).map(([k, t]) =>
-      h("button", { role: "tab", "aria-selected": String(S.tab === k), onclick: act(async () => { S.tab = k; await draw(); }) },
-        t + (k === "changes" && changed().length ? " (" + changed().length + ")" : "")))));
+      h("button", { role: "tab", id: "tab-" + k, "aria-selected": String(S.tab === k), onclick: act(async () => { S.tab = k; await draw(); }) },
+        t + (k === "changes" && waiting() ? " (" + waiting() + ")" : "")))));
   const stale = S.stale ? h("div", { class: "note" }, "The manager was updated while running. Close its window and run start.bat again.") : null;
-  const body = !S.mod.imported && (S.tab === "sprites" || S.tab === "changes") ? importPage()
-    : await { sprites: spritesPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
+  const body = !S.mod.imported && ["sprites", "lang", "changes"].includes(S.tab) ? importPage()
+    : await { sprites: spritesPage, lang: langPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
   m.replaceChildren(...[head, stale, ...[body].flat(3)].filter(Boolean));
 }
 const changed = () => S.assets.filter(a => a.change);
@@ -99,7 +101,7 @@ function addPage() {
     S.data ? h("p", { class: "dim" }, "Settings, art and history are kept in ", h("code", {}, S.data)) : null];
 }
 function importPage() {
-  return [h("p", {}, "The manager keeps its own copy of this mod's art. You edit that copy, and Export puts it into every version. Nothing in the mod's folders changes until you export."),
+  return [h("p", {}, "The manager keeps its own copy of this mod's art and texts. You edit that copy, and Export puts it into every version. Nothing in the mod's folders changes until you export."),
     h("button", { class: "main", onclick: act(async () => { await post("import", {}); openJob(); }) }, "Make the copy")];
 }
 
@@ -119,7 +121,7 @@ function spritesPage() {
     list.style.setProperty("--size", S.size + "px");
   };
   fill();
-  const n = changed().length;
+  const n = waiting();
   return [h("div", { class: "bar" },
     h("input", { type: "search", placeholder: "Find", value: S.filter, "aria-label": "Find", oninput: e => { S.filter = e.target.value; fill(); } }),
     h("label", { class: "tick" }, h("input", { type: "checkbox", checked: S.only, onchange: e => { S.only = e.target.checked; fill(); } }), "Changed only"),
@@ -128,7 +130,7 @@ function spritesPage() {
     h("button", { onclick: act(async () => { await post("import", {}); openJob(); }), title: "Looks for art that was added to the mod's folders" }, "Look for new art"),
     h("button", { class: n ? "main" : "", onclick: act(exportNow) }, n ? "Export " + count(n, "change") : "Export")), list];
 }
-async function exportNow() { await post("run", { steps: ["export"] }); openJob(); }
+async function exportNow() { await L.saving; await post("run", { steps: ["export"] }); openJob(); }
 function tile(a) {
   const name = a.id.slice(a.id.lastIndexOf("/") + 1);
   return h("div", { class: "tile" + (a.change ? " changed" : "") },
@@ -155,7 +157,7 @@ async function showSprite(id, mode) {
 }
 async function drawAbout() {
   const id = S.sprite.id, r = await get("history", { id }), a = S.assets.find(x => x.id === id) || { hash: "" }, names = new Map();
-  if (!$("about") || S.sprite.id !== id) return;
+  if (!$("about") || !S.sprite || S.sprite.id !== id) return;
   for (const [t, n] of Object.entries(r.places)) names.set(n, [...(names.get(n) || []), t]);
   $("about").replaceChildren(...[h("h2", {}, "Versions"),
     r.versions.map(v => h("div", { class: "old" }, picture(id, v.hash), h("span", {}, v.when, v.hash === a.hash ? h("span", { class: "good" }, " (now)") : null),
@@ -215,7 +217,7 @@ async function drawModel() {
 }
 
 async function changesPage() {
-  const r = await get("changes", { outside: 1 });
+  const [r, texts] = await Promise.all([get("changes", { outside: 1 }), langChanges()]);
   const out = [];
   if (r.outside.length) out.push(h("h2", {}, "Changed outside the manager"),
     h("p", {}, "These were changed in the mod's own folders or came in with an update from GitHub. Choose one for each before exporting. Both stay in the history."),
@@ -226,14 +228,16 @@ async function changesPage() {
       h("div", { class: "id" }, h("code", {}, o.id), h("div", { class: "dim" }, "In " + o.targets.join(", "))),
       h("div", { class: "bar" }, h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: false }); await refresh(true); }) }, "Keep mine"),
         h("button", { onclick: act(async () => { await post("settle", { id: o.id, hash: o.hash, take: true }); await refresh(true); }) }, "Take theirs")))));
-  out.push(h("div", { class: "bar" }, h("h2", { class: "grow" }, "Not exported yet"), h("button", { class: "main", disabled: !r.changes.length, onclick: act(exportNow) }, "Export")));
-  if (!r.changes.length) out.push(h("p", { class: "dim" }, "Nothing. Save a sprite and it shows up here."));
+  if (texts.ask.length) out.push(h("h2", {}, "Texts changed in two places"), h("p", {}, "You changed these here, and they were also changed in the mod's own files. Choose one for each before exporting."), ...texts.ask);
+  out.push(h("div", { class: "bar" }, h("h2", { class: "grow" }, "Not exported yet"), h("button", { class: "main", disabled: !r.changes.length && !texts.mine.length, onclick: act(exportNow) }, "Export")));
+  if (!r.changes.length && !texts.mine.length) out.push(h("p", { class: "dim" }, "Nothing. Save a sprite or change a text and it shows up here."));
   const what = { changed: c => "Goes to " + count(c.places, "place"), "new": () => "New: goes to every version that has this folder", missing: () => "The file is gone from the art folder. The mod still has it." };
   out.push(r.changes.map(c => h("div", { class: "change" }, c.before ? picture(c.id, c.before) : h("div", { class: "pic" }, h("span", { class: "kind" }, "new")), h("span", { class: "arrow" }, "→"),
     c.hash ? picture(c.id, c.hash) : h("div", { class: "pic" }, h("span", { class: "kind" }, "gone")),
     h("div", { class: "id" }, h("code", {}, c.id), h("div", { class: "dim" }, what[c.kind](c))),
     h("div", { class: "bar" }, c.hash ? h("button", { onclick: act(() => showSprite(c.id, "model")) }, "Model") : null, c.hash ? h("button", { onclick: act(() => post("open", { id: c.id })) }, "Open folder") : null,
       c.before ? h("button", { onclick: act(async () => { await post("restore", { id: c.id, hash: c.before }); await refresh(true); }) }, "Put back") : null))));
+  if (texts.mine.length) out.push(h("div", { class: "group" }, "Texts  " + texts.mine.length), ...texts.mine);
   return out;
 }
 
@@ -260,15 +264,15 @@ async function releasePage() {
         } }), b.version))))),
     h("div", { class: "steps" },
     step("update", "1. Update", "Get the newest code from GitHub.", tick(R, "get_new", "Also get Minecraft versions that aren't on this PC yet")),
-    step("export", "2. Export", "Put your sprites into every version."),
+    step("export", "2. Export", "Put your sprites and texts into every version."),
     step("build", "3. Build", "Make the jars on this PC, newest version first. It stops at the first failure and writes a report for the chat.",
       S.mod.has_tests ? tick(R, "tests", "Run the mod's tests too (slower)") : null, S.mod.profile.install ? tick(R, "install", "Put the jar in the game") : null),
-    step("commit", "4. Commit and push", "Send sprites and code changes to GitHub.",
+    step("commit", "4. Commit and push", "Send sprites, texts and code changes to GitHub.",
       h("input", { type: "text", placeholder: "What changed", value: R.message, "aria-label": "What changed", oninput: e => { R.message = e.target.value; } }),
-      tick(R, "ci", "Also build on GitHub", "Off: the push says [skip ci], so GitHub doesn't build it"), tick(R, "include_new", "Include new files that aren't art"),
+      tick(R, "ci", "Also build on GitHub", "Off: the push says [skip ci], so GitHub doesn't build it"), tick(R, "include_new", "Include new files that aren't art or texts"),
       h("button", { class: "link", onclick: act(async () => {
         const r = await get("commit");
-        what.replaceChildren(h("table", {}, h("tr", {}, ["Version", "Art", "Other changes", "New files", "Always left out"].map(t => h("th", {}, t))),
+        what.replaceChildren(h("table", {}, h("tr", {}, ["Version", "Art and texts", "Other changes", "New files", "Always left out"].map(t => h("th", {}, t))),
           r.rows.map(x => h("tr", {}, h("td", {}, x.label), h("td", {}, x.art.length), h("td", {}, x.code.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.new.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.refused.map(f => h("div", { class: "mono" }, f)))))));
       }) }, "See what would go")), what,
     step("upload", "5. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.",
@@ -345,10 +349,11 @@ async function copy(text) {
 // ---- keeping up with saves -------------------------------------------------------------------------------------
 async function refresh(force) {
   if (!S.key || !S.mod || !S.mod.imported) return;
-  const r = await get("assets"), sig = JSON.stringify(r.assets);
+  const r = await get("assets"), sig = JSON.stringify([r.assets, r.lang.stamp]);
   if (!force && sig === S.sig) return;
-  S.sig = sig; S.assets = r.assets;
-  const m = S.mods.find(x => x.key === S.key); if (m) m.changes = changed().length;
+  const texts = !S.lang || S.lang.stamp !== r.lang.stamp;
+  S.sig = sig; S.assets = r.assets; S.lang = r.lang;
+  const m = S.mods.find(x => x.key === S.key); if (m) m.changes = waiting();
   drawSide();
   if (S.sprite && !$("drawer").hidden) {
     if (S.sprite.mode === "model") await drawModel(); else $("stage").replaceChildren(picture(S.sprite.id, (S.assets.find(x => x.id === S.sprite.id) || {}).hash, "big"));
@@ -356,7 +361,7 @@ async function refresh(force) {
   }
   if (S.tab === "moves" && M.view && M.view.where) M.view.art();
   const typing = document.activeElement && document.activeElement.matches("input, textarea");
-  if ((S.tab === "sprites" || S.tab === "changes") && !typing && !$("main").querySelector("table")) { const at = $("main").scrollTop; await draw(); $("main").scrollTop = at; }
+  if ((S.tab === "sprites" || S.tab === "changes" || S.tab === "lang" && texts) && !typing && !$("main").querySelector("table")) { const at = $("main").scrollTop; await draw(); $("main").scrollTop = at; }
 }
 async function tickTock() {
   try { if (!document.hidden) { if (S.job && S.job.state === "running") await pollJob(); else await refresh(false); } } catch (e) { toast(e.message); }

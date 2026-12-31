@@ -181,6 +181,7 @@ def update(art, job, versions=None, get_new=False):
         art.pulled(hits)
     if art.state["imported"]:
         art.import_art(job.log)
+        art.lang.sync(job.log)
     if problems:
         raise Problem("Not updated:\n" + "\n".join(problems))
 
@@ -230,7 +231,7 @@ def commit(art, job, message, versions=None, include_new=False, ci=False):
         for n in r["refused"]:
             job.log("%s: left out %s (a jar, a very big file, or something that looks like a key)" % (label, n))
         if r["new"] and not include_new:
-            job.log("%s: left out %d new files that aren't art" % (label, len(r["new"])))
+            job.log("%s: left out %d new files that aren't art or texts" % (label, len(r["new"])))
         try:
             if files:
                 git(base, "reset", "-q")

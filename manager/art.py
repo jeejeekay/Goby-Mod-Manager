@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import layout, pixels
+from .lang import Lang
 from .store import Problem, quiet_flags, read_json, write_bytes, write_json
 
 TEXT = (".mcmeta", ".json")
@@ -61,6 +62,7 @@ class Art:
         self.state = read_json(self.dir / "state.json") or {"assets": {}, "incoming": {}, "imported": False}
         self.stats = {}
         self.pending_new = {}
+        self.lang = Lang(self)
 
     # ---- where things go ------------------------------------------------------------------------------------
     @property
@@ -503,8 +505,9 @@ class Art:
 
     # ---- for git --------------------------------------------------------------------------------------------
     def art_files(self, repo):
-        """Every file under a repo that export() may have written, and the hash it was given."""
-        repo, out = Path(repo).resolve(), {}
+        """Every art and lang file under a repo that an export may have written, and the hash it was given."""
+        repo = Path(repo).resolve()
+        out = self.lang.files(repo)
         p, targets = self.profile, self.targets()
         made = self.made_patterns(p)
         for a in self.state["assets"].values():

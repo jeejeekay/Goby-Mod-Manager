@@ -7,9 +7,11 @@ your PC, in your browser.
   program. Every save is kept in a history you can go back to.
 - **On the model:** hover over a sprite and press **Model** to see it on what it's for, turned any way you like: armor on a
   body (each piece can be switched off), items, blocks and any other model file. It follows along each time you save.
+- **Languages:** every text of the mod in one table, English next to another language. Change a text once and it goes into
+  every version and loader. Shows what isn't translated yet.
 - **Moves:** plays recorded moves of a mod's creatures in 3D, with the boxes that can be hit, warnings, and which spots of
   the floor each blow meets. Slow it down, step through it, turn it.
-- **Export:** puts changed art into every version and loader at once. Only files that differ are written. If something
+- **Export:** puts changed art and texts into every version and loader at once. Only files that differ are written. If something
   was changed in the mod's own folders, it asks which one to keep instead of writing over it.
 - **Release:** update from git, build with the right Java for each Minecraft version, commit and push, and upload to
   Modrinth and CurseForge. Run one step or all of them.
@@ -39,6 +41,19 @@ MyMod/
 
 The same picture under another name in other versions (armor, for example) counts as one sprite. A sprite that is drawn
 differently in some versions is kept separately, under `only-<version>`.
+
+## Texts
+
+The **Languages** tab holds the entries of `assets/<id>/lang/*.json` from all versions and loaders together.
+
+- Lang files are never copied over each other. An export only changes the lines that differ, so each file keeps its own
+  order, spacing and way of writing, and the entries only it has.
+- An entry that only some versions have says so. New entries go into every version; a new translation goes where the
+  English entry is. An entry with another text in some version shows that text below the main one.
+- Changes in the mod's own files, or from an update, are taken in by themselves. Only when the same text was also changed
+  here does the manager ask which one to keep, under Changes.
+- The manager's copy is in `mods/<mod>/lang` in the data folder and can be edited there too (**Open folder**). It is kept
+  in the history at every export.
 
 ## Seeing sprites on their models
 
@@ -114,7 +129,7 @@ The page only answers this PC, and only requests made by the page itself.
 | `install` | Where to put a jar for playing: `[{"version": "1.20.1", "loader": "forge", "mods_folder": "...", "replaces": ["demo-*.jar"]}]` |
 | `install_ticked` | `false`: the tick for `install` starts off |
 | `hold_if` | Files in the mod's folder that stop a build while they exist |
-| `extra_branches` | Other branches whose art should follow, for mods that generate their version branches: `[{"branch": "source"}]` |
+| `extra_branches` | Other branches whose art and texts should follow, for mods that generate their version branches: `[{"branch": "source"}]` |
 | `extra_roots` | Other folders to treat as art: `[{"name": "models", "path": "src/main/models", "types": [".json"]}]` |
 | `hide` | Art to leave out, as patterns: `["textures/item/*_old.png"]` |
 | `preview` | Shapes for textures whose shape is in code (see above) |

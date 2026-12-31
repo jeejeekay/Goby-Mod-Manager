@@ -140,7 +140,8 @@ class App:
         for k in self.store.keys():
             p, a = self.store.profile(k), self.art(k)
             out.append({"key": k, "name": p["name"], "imported": a.state["imported"], "found": Path(p["path"]).is_dir(),
-                        "assets": len(a.state["assets"]), "changes": len(a.look()) if a.state["imported"] else 0})
+                        "assets": len(a.state["assets"]),
+                        "changes": len(a.look()) + a.lang.stamp()["changes"] if a.state["imported"] else 0})
         return {"mods": out, "data": str(self.store.dir), "keys": {s: bool(publish.key(s)) for s in ("modrinth", "curseforge")},
                 "stale": any(f.stat().st_mtime > STARTED for f in (REPO / "manager").glob("*.py"))}
 
@@ -154,7 +155,15 @@ class App:
                 "has_tests": bool(p.get("test_tasks") or p.get("test_tasks_in_build"))}
 
     def get_assets(self, q):
-        return {"assets": self.art(q["mod"]).listing()}
+        a = self.art(q["mod"])
+        return {"assets": a.listing(), "lang": a.lang.stamp()}
+
+    def get_lang(self, q):
+        """The texts. Looks for changes in the mod's own files first, unless a step is just working on them."""
+        a = self.art(q["mod"])
+        if not (self.job and self.job.state == "running"):
+            a.lang.sync()
+        return a.lang.view()
 
     def get_changes(self, q):
         a = self.art(q["mod"])
@@ -208,13 +217,13 @@ class App:
 
     def post_import(self, b):
         a = self.art(b["mod"])
-        return self.start("Import art: " + self.store.profile(b["mod"])["name"], lambda job: a.import_art(job.log))
+        return self.start("Import art: " + self.store.profile(b["mod"])["name"], lambda job: (a.import_art(job.log), a.lang.sync(job.log)))
 
     def post_open(self, b):
-        """Opens the asset's folder with the file selected. Nothing else can be opened."""
+        """Opens the folder of an asset or a lang file, with the file selected. Nothing else can be opened."""
         a = self.art(b["mod"])
         a.check(b["id"])
-        f = a.master / b["id"]
+        f = (a.lang.master if b.get("lang") else a.master) / b["id"]
         if not f.is_file():
             raise Problem("That file is gone. Restore it from its history.")
         if sys.platform == "win32":
@@ -232,6 +241,27 @@ class App:
     def post_settle(self, b):
         self.art(b["mod"]).settle(b["id"], b["hash"], bool(b["take"]))
         return {"ok": True}
+
+    def post_lang(self, b):
+        """One change to the texts: {"do": what, ...}. Answers with how they are now."""
+        lang, do = self.art(b["mod"]).lang, b["do"]
+        if do == "set":
+            lang.set(b["file"], b["key"], b["text"], b.get("scope"), b.get("after"))
+        elif do == "remove":
+            lang.remove(b["id"], b["key"])
+        elif do == "everywhere":
+            lang.everywhere(b["file"], b["key"], bool(b.get("fill")))
+        elif do == "back":
+            lang.back(b["file"], b["key"])
+        elif do == "add":
+            lang.add(b["id"], b["code"])
+        elif do == "settle":
+            lang.settle(b["file"], b["key"], b["text"], bool(b["take"]))
+        elif do == "restore":
+            lang.restore(b["file"], b["hash"])
+        else:
+            raise Problem("?")
+        return lang.view()
 
     def post_split(self, b):
         self.art(b["mod"]).split(b["id"], b["name"])
@@ -264,6 +294,7 @@ class App:
                     release.update(a, job, versions, bool(b.get("get_new")))
                 elif s == "export":
                     a.export(job.log)
+                    a.lang.export(job.log)
                 elif s == "build":
                     release.build(self.store, a, job, versions, loaders, bool(b.get("tests")), b.get("install", True))
                 elif s == "commit":

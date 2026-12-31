@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import layout, models, pixels, publish, recordings, release, server, store  # noqa: E402
+from manager import lang, layout, models, pixels, publish, recordings, release, server, store  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -133,6 +133,115 @@ class ManagerTest(unittest.TestCase):
         sh("git", "add", "-A", cwd=d)
         sh("git", "commit", "-qm", message, cwd=d)
         sh("git", "push", "-q", cwd=d)
+
+    # ---- texts ----
+    LANG = RES + "assets/demo/lang/"
+
+    def texts(self):
+        """Two versions written differently, one entry only in the old one, and a second language in one of them."""
+        old = '{\n  "item.demo.a": "Gem",\n  "itemGroup.demo": "Demo",\n\n  "item.demo.b": "Caf\\u00e9"\n}'
+        new = '{\r\n\t"item.demo.a" : "Gem",\r\n\t"item.demo.b" : "Caf\u00e9"\r\n}\r\n'
+        for v, l, text in (("1.20.1", "forge", old), ("1.20.1", "fabric", old), ("1.21.11", "neoforge", new), ("1.21.11", "fabric", new)):
+            put(self.mod / v / l / self.LANG / "en_us.json", text.encode())
+            put(self.mod / v / l / self.LANG / "sv_se.json", b'{\n  "item.demo.a": "Sten"\n}\n')
+        for v in ("1.20.1", "1.21.11"):
+            sh("git", "add", "-A", cwd=self.mod / v)
+            sh("git", "commit", "-qm", "texts", cwd=self.mod / v)
+            sh("git", "push", "-q", cwd=self.mod / v)
+        self.art.lang.sync(self.job.log)
+        return old, new
+
+    def text(self, v, l, name="en_us"):
+        return (self.mod / v / l / self.LANG / (name + ".json")).read_bytes().decode()
+
+    def test_texts_keep_each_files_own_way(self):
+        old, new = self.texts()
+        t = self.art.lang
+        self.assertEqual(t.export(self.job.log), 0)
+        t.set("demo/en_us.json", "item.demo.a", 'Big "gem"')
+        t.set("demo/en_us.json", "item.demo.c", "Third", after="item.demo.a")
+        self.assertEqual(t.stamp()["changes"], 2)
+        self.assertEqual(self.text("1.20.1", "forge"), old)        # nothing happens before the export
+        self.assertEqual(t.export(self.job.log), 4)
+        self.assertEqual(self.text("1.20.1", "fabric"), old.replace('"Gem",', '"Big \\"gem\\"",\n  "item.demo.c": "Third",'))
+        self.assertEqual(self.text("1.21.11", "fabric"), new.replace('"Gem",', '"Big \\"gem\\"",\r\n\t"item.demo.c" : "Third",'))
+        self.assertEqual((t.stamp()["changes"], t.export(self.job.log)), (0, 0))
+        t.everywhere("demo/en_us.json", "itemGroup.demo", True)
+        t.remove("demo", "item.demo.a")
+        t.set("demo/en_us.json", "item.demo.b", "x")
+        t.back("demo/en_us.json", "item.demo.b")
+        t.export(self.job.log)
+        self.assertEqual(json.loads(self.text("1.21.11", "neoforge")), {"item.demo.c": "Third", "itemGroup.demo": "Demo", "item.demo.b": "Caf\u00e9"})
+        self.assertEqual(json.loads(self.text("1.21.11", "neoforge", "sv_se")), {})
+        first = next(v["hash"] for v in self.art.versions("lang/demo/en_us.json") if b'"Gem"' in self.art.old("lang/demo/en_us.json", v["hash"]))
+        t.restore("demo/en_us.json", first)
+        self.assertEqual(json.loads((t.master / "demo/en_us.json").read_text("utf-8"))["item.demo.a"], "Gem")
+
+    def test_texts_languages(self):
+        self.texts()
+        t = self.art.lang
+        t.set("demo/sv_se.json", "itemGroup.demo", "Prov")         # goes where the English one is
+        t.add("demo", "pt-BR")
+        t.set("demo/pt_br.json", "item.demo.a", "Gema")
+        t.export(self.job.log)
+        self.assertIn("Prov", self.text("1.20.1", "forge", "sv_se"))
+        self.assertNotIn("Prov", self.text("1.21.11", "fabric", "sv_se"))
+        self.assertEqual(self.text("1.21.11", "fabric", "pt_br"), '{\n  "item.demo.a": "Gema"\n}\n')
+        with self.assertRaises(store.Problem):
+            t.add("demo", "../x")
+        self.assertEqual({r["label"]: len(r["art"]) for r in release.commit_plan(self.art)}, {"1.20.1": 4, "1.21.11": 2})
+
+    def test_texts_that_differ_in_a_version(self):
+        self.texts()
+        for l in ("forge", "fabric"):
+            f = self.mod / "1.20.1" / l / self.LANG / "en_us.json"
+            f.write_bytes(f.read_bytes().replace(b'"Gem"', b'"Old gem"'))
+        t = self.art.lang
+        t.sync()
+        self.assertEqual(json.loads((t.master / "only-1.20.1/demo/en_us.json").read_text("utf-8")), {"item.demo.a": "Old gem"})
+        self.assertEqual(t.stamp()["changes"], 0)
+        t.set("demo/en_us.json", "item.demo.a", "Jewel")
+        t.export()
+        self.assertIn('"Old gem"', self.text("1.20.1", "forge"))
+        self.assertIn('"Jewel"', self.text("1.21.11", "fabric"))
+        t.everywhere("demo/en_us.json", "item.demo.a", False)
+        t.export()
+        self.assertIn('"Jewel"', self.text("1.20.1", "forge"))
+        self.assertFalse((t.master / "only-1.20.1/demo/en_us.json").exists())
+
+    def test_texts_meet_a_pull(self):
+        old, new = self.texts()
+        t = self.art.lang
+        self.art.import_art()
+        t.set("demo/en_us.json", "item.demo.a", "Mine")
+        t.export()                                                  # exported, not committed
+        self.elsewhere("1.20.1", "forge/" + self.LANG + "en_us.json", old.replace("Demo", "Theirs too"))
+        release.update(self.art, self.job)
+        self.assertNotIn("Mine", self.text("1.20.1", "forge"))
+        t.export()
+        self.assertEqual(json.loads(self.text("1.20.1", "forge")), {"item.demo.a": "Mine", "itemGroup.demo": "Theirs too", "item.demo.b": "Caf\u00e9"})
+        release.commit(self.art, self.job, "texts")
+        t.set("demo/en_us.json", "item.demo.b", "Mine as well")
+        self.elsewhere("1.21.11", "fabric/" + self.LANG + "en_us.json", new.replace("Caf\u00e9", "Bar").replace("Gem", "Mine"))
+        release.update(self.art, self.job)
+        self.assertEqual([(c["key"], c["text"], c["targets"]) for c in t.view()["conflicts"]], [("item.demo.b", "Bar", ["1.21.11/fabric"])])
+        with self.assertRaises(store.Problem):
+            t.export()
+        t.settle("demo/en_us.json", "item.demo.b", "Bar", False)
+        t.export()
+        self.assertIn("Mine as well", self.text("1.21.11", "fabric"))
+        self.assertIn("Mine as well", self.text("1.20.1", "fabric"))
+
+    def test_texts_mistakes_are_named(self):
+        self.texts()
+        put(self.art.lang.master / "demo/en_us.json", b'{\n  "a": "x",\n  "b" "y"\n}')
+        with self.assertRaisesRegex(store.Problem, "line 3"):
+            self.art.lang.export()
+        for bad in (b'{"a": "x",}', b'{"a": "x"', b'["a"]', b'{"a": "x" "b": "y"}', b"\xff"):
+            with self.assertRaises(ValueError):
+                lang.entries(bad)
+        self.assertEqual(lang.change(b"{}", {"a": "1"}), b'{\n  "a": "1"\n}')
+        self.assertEqual(lang.change(b'{"a":[1, 2],"b":"x"}', {"a": "\0[1, 2]", "b": "y"}), b'{"a":[1, 2],"b":"y"}')
 
     # ---- layout ----
     def test_detect(self):

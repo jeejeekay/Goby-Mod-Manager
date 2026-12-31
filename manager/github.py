@@ -1,0 +1,233 @@
+"""Sprites here compared with the ones on GitHub: pull, see what differs, choose, push.
+
+What GitHub has is read from git itself (the branch each version folder follows), so it doesn't matter who pushed it
+or whether the pull into the folder worked. For every place a sprite goes to, the asset remembers in "github" the last
+version from there that was the same as here, or that the person decided about. With that, a difference is one of:
+- send:  GitHub still has that version, so the change was made here;
+- newer: the sprite here is one GitHub had before, so the change was made there;
+- both:  neither.
+"""
+import subprocess
+import time
+from collections import Counter
+
+from . import pixels, release
+from .art import TEXT, blob, read
+from .store import Problem, quiet_flags, read_json, write_json
+
+
+def out(repo, *args, stdin=None):
+    r = subprocess.run(["git", "-C", str(repo)] + list(args), capture_output=True, input=stdin, **quiet_flags())
+    return r.stdout if r.returncode == 0 else b""
+
+
+class Repo:
+    """What one version folder's branch holds on GitHub, as of the last fetch."""
+
+    def __init__(self, folder):
+        self.top, self.files, self.past_ = release.top(folder), {}, None
+        for line in out(self.top, "ls-tree", "-r", "-z", "--full-tree", "@{u}").split(b"\0"):
+            if b"\t" in line:
+                meta, name = line.split(b"\t", 1)
+                self.files[name.decode("utf-8", "replace")] = meta.split()[2].decode()
+
+    def past(self, name):
+        """Every version of a file there has been on that branch."""
+        if self.past_ is None:
+            self.past_, items = {}, out(self.top, "log", "--raw", "-z", "--no-abbrev", "--no-renames", "-m", "--first-parent",
+                                        "--format=", "@{u}").split(b"\0")
+            for meta, path in zip(items, items[1:]):
+                if meta.lstrip(b"\n").startswith(b":"):
+                    p = meta.split()
+                    self.past_.setdefault(path.decode("utf-8", "replace"), set()).update((p[2].decode(), p[3].decode()))
+        return self.past_.get(name, set())
+
+    def read(self, hashes):
+        """{hash: content}, in one go."""
+        hashes, data, res, i = sorted(hashes), b"", {}, 0
+        if hashes:
+            data = out(self.top, "cat-file", "--batch", stdin="\n".join(hashes).encode() + b"\n")
+        while i < len(data):
+            end = data.index(b"\n", i)
+            head = data[i:end].split()
+            i = end + 1
+            if len(head) == 3:
+                size = int(head[2])
+                res[head[0].decode()] = data[i:i + size]
+                i += size + 1
+        return res
+
+
+class Github:
+    def __init__(self, art):
+        self.art, self.file = art, art.dir / "github.json"
+        self.now = read_json(self.file) or {"when": None, "files": {}, "past": {}, "missing": [], "arrived": []}
+
+    # ---- looking --------------------------------------------------------------------------------------------
+    def refresh(self):
+        """Reads what the last fetch brought. Doesn't use the network, and changes no sprite."""
+        art = self.art
+        with art.lock:
+            if not art.state["imported"]:
+                return
+            targets, repos, missing = art.targets(), [], []
+            for label, d in release.work_folders(art):
+                if release.is_repo(d) and release.has_upstream(d):
+                    repos.append(Repo(d))
+                else:
+                    missing.append(label)
+            where = {}      # (target, root) -> (repo, path of the root in it)
+            for t, roots in targets.items():
+                for root, (folder, _) in roots.items():
+                    f = folder.resolve()
+                    repo = next((r for r in repos if t != "folder" and (r.top == f or r.top in f.parents)), None)
+                    if repo:
+                        rel = f.relative_to(repo.top).as_posix()
+                        where[t, root] = (repo, "" if rel == "." else rel + "/")
+            files, past, differ, asked, same = {}, {}, [], {}, {}
+            for aid, a in art.state["assets"].items():
+                mine, agreed = art.file_hash(art.master / aid), a.setdefault("github", {})
+                for t, place in a["places"].items():
+                    root, rel = place.split("/", 1)
+                    if (t, root) not in where:
+                        continue
+                    repo, base = where[t, root]
+                    raw = repo.files.get(base + rel)
+                    files.setdefault(t, {})[place] = raw
+                    if raw and raw == mine:
+                        agreed[t] = raw
+                    elif raw and mine:
+                        old = repo.past(base + rel) - {raw, "0" * 40}
+                        differ.append((aid, a, t, place, repo, raw, mine, old))
+                        asked.setdefault(repo, set()).update([raw] + ([] if agreed.get(t) == raw or mine in old else list(old)))
+            blobs = {}
+            for repo, hashes in asked.items():
+                blobs.update(repo.read(h for h in hashes if h not in blobs))
+
+            def alike(aid, mine, h):
+                """The same picture saved by another program is no difference."""
+                if (mine, h) not in same:
+                    same[mine, h] = aid.endswith(".png") and h in blobs and \
+                        pixels.same_picture(read(art.master / aid) or b"", blobs[h])
+                return same[mine, h]
+            for aid, a, t, place, repo, raw, mine, old in differ:
+                data, agreed = blobs.get(raw, b""), a["github"]
+                h = blob(data, aid) if aid.lower().endswith(TEXT) else raw
+                if h == mine or alike(aid, mine, raw):
+                    files[t][place] = agreed[t] = mine
+                    continue
+                files[t][place] = h
+                if agreed.get(t) != h and mine not in old and any(alike(aid, mine, o) for o in old):
+                    old = old | {mine}
+                if t not in agreed and h not in art.state["incoming"].get(aid, {}):
+                    # The first look: a version that was here before needs no question.
+                    if h in (a["put"].get(t), a["base"]) or mine not in old and art.has(aid, h):
+                        agreed[t] = h
+                agreed.setdefault(t, "")        # looked at, and not decided yet
+                past.setdefault(t, {})[place] = sorted(old)
+            for aid, _, _, _, _, raw, _, _ in differ:   # kept in the history, so both can be shown and either restored
+                if raw in blobs and not alike(aid, art.file_hash(art.master / aid), raw):
+                    art.remember(aid, blobs[raw])
+            self.now.update(files=files, past=past, missing=missing)
+            self.save()
+            art.save()
+
+    def save(self):
+        write_json(self.file, self.now)
+
+    def view(self, listing):
+        """{"when", "missing", "arrived", "rows": [{id, kind, hash, mine, targets}]} for the page."""
+        art, files, rows = self.art, self.now["files"], []
+        with art.lock:
+            for item in listing if self.now["when"] else []:
+                aid, a = item["id"], art.state["assets"].get(item["id"])
+                if a is None:
+                    rows.append({"id": aid, "kind": "send", "hash": None, "mine": item["hash"], "targets": []})
+                    continue
+                mine, agreed, theirs, send = art.file_hash(art.master / aid), a.get("github", {}), {}, []
+                if not mine:
+                    continue
+                for t, place in a["places"].items():
+                    if t not in files:
+                        continue
+                    h = files[t].get(place)
+                    if h == mine or not h and agreed.get(t):     # taken out on GitHub: the pull deals with it
+                        continue
+                    if not h or agreed.get(t) == h:
+                        send.append((t, h))
+                    else:
+                        kind = "newer" if mine in self.now["past"].get(t, {}).get(place, []) else "both"
+                        theirs.setdefault(h, {})[t] = kind
+                for h, ts in theirs.items():
+                    rows.append({"id": aid, "kind": "both" if "both" in ts.values() else "newer", "hash": h[:12],
+                                 "mine": mine[:12], "targets": list(ts)})
+                if send and not theirs:
+                    h = Counter(h for _, h in send).most_common(1)[0][0]
+                    rows.append({"id": aid, "kind": "send", "hash": h and h[:12], "mine": mine[:12], "targets": [t for t, _ in send]})
+            have = {i["id"] for i in listing}
+            return {"when": self.now["when"], "missing": self.now["missing"], "rows": rows,
+                    "arrived": [i for i in self.now["arrived"] if i in have]}
+
+    def undecided(self):
+        return [r for r in self.view(self.art.listing())["rows"] if r["kind"] != "send"]
+
+    # ---- choosing -------------------------------------------------------------------------------------------
+    def settle(self, aid, h, take):
+        """GitHub's version of a sprite: take it, or keep the one here (which then counts as the newer one)."""
+        art = self.art
+        art.check(aid)
+        with art.lock:
+            a = art.state["assets"].get(aid)
+            if not a or len(h or "") < 12:
+                raise Problem("That sprite isn't there any more")
+            targets, found = art.targets(), None
+            for t, place in a["places"].items():
+                there = self.now["files"].get(t, {}).get(place)
+                if there and there.startswith(h):
+                    found = there
+                    a.setdefault("github", {})[t] = there
+                    f = art.place(targets, t, place)
+                    if f and art.file_hash(f) == there:
+                        a["put"][t] = there
+            if not found:
+                raise Problem("GitHub has another version by now. Pull again.")
+            if take:
+                art.restore(aid, found)
+            art.decided(aid, found)
+            art.save()
+
+    def settle_all(self, kind, take):
+        for r in self.undecided():
+            if r["kind"] == kind:
+                self.settle(r["id"], r["hash"], take)
+
+    # ---- pull and push --------------------------------------------------------------------------------------
+    def pull(self, job, versions=None, get_new=False):
+        """Gets the newest of every version, then compares. Compares also if some version couldn't be updated."""
+        art = self.art
+        before = set(art.state["assets"])
+        self.refresh()
+        try:
+            release.update(art, job, versions, get_new)
+        finally:
+            if art.state["imported"]:
+                self.now.update(when=time.strftime("%Y-%m-%d %H:%M"), arrived=sorted(set(art.state["assets"]) - before))
+                self.refresh()
+                self.report(job)
+
+    def report(self, job):
+        n = Counter(r["kind"] for r in self.view(self.art.listing())["rows"])
+        job.log("Sprites: %d new, %d newer on GitHub, %d changed in both places, %d not on GitHub yet" %
+                (len(self.now["arrived"]), n["newer"], n["both"], n["send"]))
+
+    def push(self, job, message):
+        """Puts the sprites from here into every version and sends only those, no code."""
+        self.pull(job)
+        left = self.undecided()
+        if left:
+            raise Problem("GitHub has other versions of %d sprites. Choose which to keep first, then push again." % len(left))
+        self.art.export(job.log)
+        try:
+            release.commit(self.art, job, message or "Update textures", sprites_only=True)
+        finally:
+            self.refresh()

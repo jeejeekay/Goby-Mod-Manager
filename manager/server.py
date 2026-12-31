@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import layout, models, publish, recordings, release, version
+from . import github, layout, models, publish, recordings, release, version
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes
 
@@ -92,6 +92,7 @@ class Job:
 class App:
     def __init__(self, store):
         self.store, self.arts, self.job, self.plans = store, {}, None, {}
+        self.hubs = {}
         self.lock = threading.Lock()
 
     def art(self, key):
@@ -100,6 +101,13 @@ class App:
             if key not in self.arts:
                 self.arts[key] = Art(self.store, key)
             return self.arts[key]
+
+    def hub(self, key):
+        a = self.art(key)
+        with self.lock:
+            if key not in self.hubs:
+                self.hubs[key] = github.Github(a)
+            return self.hubs[key]
 
     def start(self, title, work):
         with self.lock:
@@ -156,7 +164,8 @@ class App:
 
     def get_assets(self, q):
         a = self.art(q["mod"])
-        return {"assets": a.listing(), "lang": a.lang.stamp()}
+        listing = a.listing()
+        return {"assets": listing, "lang": a.lang.stamp(), "github": self.hub(q["mod"]).view(listing)}
 
     def get_lang(self, q):
         """The texts. Looks for changes in the mod's own files first, unless a step is just working on them."""
@@ -266,6 +275,22 @@ class App:
             raise Problem("?")
         return lang.view()
 
+    def post_github(self, b):
+        """Pull, push, or a choice between GitHub's sprite and the one here."""
+        k, do = b["mod"], b["do"]
+        hub, name = self.hub(k), self.store.profile(k)["name"]
+        if do == "pull":
+            return self.start("%s: pull from GitHub" % name, hub.pull)
+        if do == "push":
+            return self.start("%s: push sprites" % name, lambda job: hub.push(job, (b.get("message") or "").strip()))
+        if do == "settle":
+            hub.settle(b["id"], b["hash"], bool(b["take"]))
+        elif do == "settle_all":
+            hub.settle_all(b["kind"], bool(b["take"]))
+        else:
+            raise Problem("?")
+        return {"ok": True}
+
     def post_split(self, b):
         self.art(b["mod"]).split(b["id"], b["name"])
         return {"ok": True}
@@ -298,7 +323,7 @@ class App:
                 job.step = s
                 job.log("\n#### %s" % s.capitalize())
                 if s == "update":
-                    release.update(a, job, versions, bool(b.get("get_new")))
+                    self.hub(k).pull(job, versions, bool(b.get("get_new")))
                 elif s == "version":
                     version.put(a, number, versions, job.log)
                 elif s == "export":
@@ -308,6 +333,7 @@ class App:
                     release.build(self.store, a, job, versions, loaders, bool(b.get("tests")), b.get("install", True))
                 elif s == "commit":
                     release.commit(a, job, message, versions, bool(b.get("include_new")), bool(b.get("ci")))
+                    self.hub(k).refresh()
                 else:
                     plan = publish.plan(p)
                     self.plans = {plan["id"]: (k, plan)}

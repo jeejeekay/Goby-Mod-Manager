@@ -5,6 +5,8 @@ your PC, in your browser.
 
 - **Sprites:** the manager keeps its own copy of each mod's art. Click a sprite to open its folder, and edit it in any
   program. Every save is kept in a history you can go back to.
+- **GitHub:** pull, see each sprite that differs next to the one on GitHub, choose, and push only sprites. All on the
+  Sprites tab.
 - **On the model:** hover over a sprite and press **Model** to see it on what it's for, turned any way you like: armor on a
   body (each piece can be switched off), items, blocks and any other model file. It follows along each time you save.
 - **Languages:** every text of the mod in one table, English next to another language. Change a text once and it goes into
@@ -41,6 +43,20 @@ MyMod/
 
 The same picture under another name in other versions (armor, for example) counts as one sprite. A sprite that is drawn
 differently in some versions is kept separately, under `only-<version>`.
+
+## Sprites here and on GitHub
+
+**Pull** on the Sprites tab gets the newest of every version (code too: git can't get only a part) and compares:
+
+- **Newer on GitHub:** someone pushed another version, and you didn't change yours. Use it, or keep yours, for one or all.
+- **Changed in both places:** you changed it too, so look before choosing. Both versions stay in the history.
+- **Not on GitHub yet:** your changes, next to what GitHub has. **Push** exports these and commits only sprites; code and
+  texts stay out of it. It pulls first, and stops if GitHub has something newer to choose about.
+- **New from the last pull:** sprites that weren't here before.
+
+A picture that was only saved again by another program doesn't count as different. If a version can't be updated (your own
+code is in the way, say), it is still compared. Export never writes over a sprite that came in from GitHub, also when
+another program did the pull: it asks first.
 
 ## Texts
 

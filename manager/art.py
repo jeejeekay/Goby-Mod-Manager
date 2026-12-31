@@ -219,6 +219,11 @@ class Art:
             return
         write_bytes(folder / (time.strftime("%Y-%m-%d_%H%M%S_") + h + Path(aid).suffix), data)
 
+    def has(self, aid, h):
+        """Whether the history holds this version."""
+        folder = self.history / aid
+        return folder.is_dir() and any(f.stem.endswith(h[:12]) for f in folder.iterdir())
+
     def versions(self, aid):
         self.check(aid)
         folder = self.history / aid
@@ -313,7 +318,7 @@ class Art:
             p = self.profile
             targets = self.targets(p)
             commits = {}
-            out = {}
+            out, news = {}, False
             for aid, a in self.state["assets"].items():
                 for t, place in a["places"].items():
                     f = self.place(targets, t, place)
@@ -325,7 +330,14 @@ class Art:
                         if root not in commits:
                             commits[root] = git_blobs(root, root)
                         if commits[root].get(f.resolve()) == h:
-                            continue   # git put its own copy back
+                            # Git put its own copy back? Or did a pull outside the manager bring a new one?
+                            seen = a.get("github", {})
+                            if h == seen[t] if t in seen else h not in self.state["incoming"].get(aid, {}) and self.has(aid, h):
+                                continue
+                            if aid.endswith(".png") and pixels.same_picture(read(f), read(self.master / aid) or b""):
+                                continue
+                            self.state["incoming"].setdefault(aid, {}).setdefault(h, []).append(t)
+                            news = True
                     if h not in out.get(aid, {}):
                         self.remember(aid, read(f))
                     out.setdefault(aid, {}).setdefault(h, []).append(t)
@@ -337,6 +349,8 @@ class Art:
                                 out[aid][h].append(t)
                 if not out.get(aid):
                     out.pop(aid, None)
+            if news:
+                self.save()
             return out
 
     def pulled(self, target_paths):
@@ -351,7 +365,7 @@ class Art:
                         if h is None:   # deleted on GitHub
                             del a["places"][t]
                             a["put"].pop(t, None)
-                        elif h not in (a["base"], a["put"].get(t), self.file_hash(self.master / aid)):
+                        elif h not in (a["base"], a["put"].get(t), a.get("github", {}).get(t), self.file_hash(self.master / aid)):
                             data = read(f)
                             self.remember(aid, data)
                             self.state["incoming"].setdefault(aid, {}).setdefault(h, []).append(t)
@@ -378,11 +392,15 @@ class Art:
                         write_bytes(self.master / aid, data)
                         take = False
                     a["put"][t] = h
-            left = self.state["incoming"].get(aid, {})
-            left.pop(h, None)
-            if not left:
-                self.state["incoming"].pop(aid, None)
+                    a.setdefault("github", {})[t] = h
+            self.decided(aid, h)
             self.save()
+
+    def decided(self, aid, h):
+        left = self.state["incoming"].get(aid, {})
+        left.pop(h, None)
+        if not left:
+            self.state["incoming"].pop(aid, None)
 
     def split(self, aid, name):
         """Undoes a "same picture, other name" link: the other name becomes its own asset."""
@@ -504,10 +522,10 @@ class Art:
         return written
 
     # ---- for git --------------------------------------------------------------------------------------------
-    def art_files(self, repo):
+    def art_files(self, repo, texts=True):
         """Every art and lang file under a repo that an export may have written, and the hash it was given."""
         repo = Path(repo).resolve()
-        out = self.lang.files(repo)
+        out = self.lang.files(repo) if texts else {}
         p, targets = self.profile, self.targets()
         made = self.made_patterns(p)
         for a in self.state["assets"].values():

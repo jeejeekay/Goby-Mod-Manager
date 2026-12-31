@@ -66,7 +66,7 @@ async function pick(key, tab) {
   localStorage.setItem("mod", key);
   S.mod = await get("mod");
   const now = S.mod.imported ? await get("assets") : { assets: [], lang: null };
-  S.assets = now.assets; S.lang = now.lang;
+  S.assets = now.assets; S.lang = now.lang; S.github = now.github; S.hub = null;
   S.rel = { steps: { update: true, version: false, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "", number: "" };
   $("drawer").hidden = true;
   drawSide(); await draw();
@@ -128,12 +128,41 @@ function spritesPage() {
     h("label", { class: "tick" }, "Size", h("input", { type: "range", min: 64, max: 220, value: S.size, oninput: e => { S.size = +e.target.value; localStorage.setItem("size", S.size); list.style.setProperty("--size", S.size + "px"); } })),
     h("span", { class: "grow" }),
     h("button", { onclick: act(async () => { await post("import", {}); openJob(); }), title: "Looks for art that was added to the mod's folders" }, "Look for new art"),
-    h("button", { class: n ? "main" : "", onclick: act(exportNow) }, n ? "Export " + count(n, "change") : "Export")), list];
+    h("button", { class: n ? "main" : "", onclick: act(exportNow) }, n ? "Export " + count(n, "change") : "Export")), hubPanel(), list];
+}
+
+// ---- pull, compare, push ---------------------------------------------------------------------------------------
+const HUB = { newer: "newer on GitHub", both: "changed in both places", send: "not on GitHub yet", arrived: "new from the last pull" };
+const hubRows = kind => S.github.rows.filter(r => r.kind === kind);
+function hubPanel() {
+  const g = S.github, n = { newer: hubRows("newer").length, both: hubRows("both").length, send: hubRows("send").length, arrived: g.arrived.length }, ask = n.newer + n.both;
+  if (S.hub && !n[S.hub]) S.hub = null;
+  const run = body => act(async () => { await post("github", body); S.pulled = true; openJob(false); });
+  const redo = body => act(async () => { await post("github", body); await refresh(true); });
+  const push = h("button", { class: n.send && !ask ? "main" : "", disabled: !n.send || !!ask, title: ask ? "First choose which version to keep of the sprites that GitHub has another version of" : "Puts these sprites into every version and sends them. Code and texts stay out of it.",
+    onclick: ev => run({ do: "push", message: S.pushText })(ev) }, n.send ? "Push " + count(n.send, "sprite") : "Push");
+  const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(x => String(x).padStart(2, "0")).join("-");
+  const state = !g.when ? "Pull to see how your sprites compare with the ones on GitHub." : (ask + n.send ? "Compared " : "The same as on GitHub, compared ") + g.when.replace(today + " ", "today at ");
+  const pair = (r, left, right) => [h("figure", {}, left, h("figcaption", {}, r.kind === "send" ? "GitHub" : "Here")), h("span", { class: "arrow" }, r.kind === "send" ? "\u2192" : "or"), h("figure", {}, right, h("figcaption", {}, r.kind === "send" ? "Here" : "GitHub"))];
+  const none = text => h("div", { class: "pic" }, h("span", { class: "kind" }, text));
+  const open = !S.hub ? null : S.hub === "arrived" ? h("div", { class: "grid small" }, g.arrived.map(id => S.assets.find(a => a.id === id)).map(tile)) : [
+    S.hub === "send" ? h("div", { class: "bar" }, h("input", { type: "text", size: 40, placeholder: "Update textures", "aria-label": "What changed", value: S.pushText || "", oninput: e => { S.pushText = e.target.value; } }), h("span", { class: "dim" }, "What changed (optional)"))
+      : n[S.hub] > 1 ? h("div", { class: "bar" }, h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: true }) }, "Use GitHub's for all " + n[S.hub]), h("button", { onclick: redo({ do: "settle_all", kind: S.hub, take: false }) }, "Keep mine for all " + n[S.hub])) : null,
+    hubRows(S.hub).map(r => { const theirs = r.hash ? picture(r.id, r.hash) : none("not there"), mine = picture(r.id, r.mine);
+      return h("div", { class: "change" }, r.kind === "send" ? pair(r, theirs, mine) : pair(r, mine, theirs),
+        h("div", { class: "id" }, h("code", {}, r.id), h("div", { class: "dim" }, r.targets.length ? whereText(r.targets, [...new Set(S.github.rows.flatMap(x => x.targets).concat(Object.keys(S.mod.builds).flatMap(i => S.mod.builds[i].loaders.map(l => S.mod.builds[i].version + "/" + l))))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) : "In no version yet")),
+        h("div", { class: "bar" }, r.kind === "send" ? h("button", { onclick: act(() => post("open", { id: r.id })) }, "Open folder")
+          : [h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: false }) }, "Keep mine"), h("button", { onclick: redo({ do: "settle", id: r.id, hash: r.hash, take: true }) }, "Use GitHub's")])); })];
+  return h("section", { class: "hub" + (ask ? " ask" : ""), "aria-label": "GitHub" }, h("div", { class: "bar" }, h("strong", {}, "GitHub"), h("span", { class: "dim" }, state),
+    h("span", { class: "grow" }), h("button", { class: g.when ? "" : "main", title: "Gets the newest of every version from GitHub, code too, and compares the sprites", onclick: run({ do: "pull" }) }, "Pull"), push),
+    Object.keys(HUB).some(k => n[k]) ? h("div", { class: "bar" }, Object.keys(HUB).filter(k => n[k]).map(k => h("button", { "aria-pressed": String(S.hub === k), onclick: act(async () => { S.hub = S.hub === k ? null : k; await draw(); }) }, h("strong", {}, n[k]), " " + HUB[k]))) : null,
+    g.missing.length ? h("p", { class: "dim" }, "Not compared, because the branch isn't on GitHub: " + g.missing.join(", ")) : null, open);
 }
 async function exportNow() { await L.saving; await post("run", { steps: ["export"] }); openJob(); }
 function tile(a) {
   const name = a.id.slice(a.id.lastIndexOf("/") + 1);
-  return h("div", { class: "tile" + (a.change ? " changed" : "") },
+  const hub = S.github.rows.find(r => r.id === a.id);
+  return h("div", { class: "tile" + (a.change ? " changed" : "") }, hub ? h("span", { class: "mark " + hub.kind, title: "This sprite is " + HUB[hub.kind] }, { newer: "GitHub newer", both: "both changed", send: "not pushed" }[hub.kind]) : null,
     h("button", { class: "open", title: a.id + "\nOpen its folder", onclick: act(() => post("open", { id: a.id })) },
       picture(a.id, a.hash), h("span", { class: "name" }, name.replace(/\.png$/, ""))),
     h("div", { class: "more" }, /\.(png|json)$/.test(name) ? h("button", { "aria-label": name + " on its model", onclick: act(() => showSprite(a.id, "model")) }, "Model") : null,
@@ -339,7 +368,7 @@ function settingsPage() {
 }
 
 // ---- job -------------------------------------------------------------------------------------------------------
-function openJob() { S.jobOpen = true; S.lines = []; S.job = null; pollJob(); }
+function openJob(log = true) { S.jobOpen = log; S.lines = []; S.job = null; pollJob(); }
 async function pollJob() {
   const was = S.job && S.job.state;
   const j = await api("job", { since: S.lines.length });
@@ -347,7 +376,7 @@ async function pollJob() {
   if (S.job && j.count < S.lines.length) S.lines = [];
   S.lines.push(...j.lines); S.job = j;
   drawJob();
-  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; if (j.state === "done" && rel.steps.version) { rel.steps.version = false; rel.number = ""; } await pick(S.key, t); S.rel = rel; await draw(); } if (j.next) showPlan(); }
+  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; if (j.state === "done" && rel.steps.version) { rel.steps.version = false; rel.number = ""; } await pick(S.key, t); S.rel = rel; if (S.pulled) { S.pulled = false; S.hub = ["newer", "both", "arrived"].find(k => k === "arrived" ? S.github.arrived.length : hubRows(k).length) || null; } await draw(); } if (j.next) showPlan(); }
 }
 function showPlan() { $("main").replaceChildren(h("div", { class: "top" }, h("h1", {}, S.mods.find(m => m.key === S.job.next.mod).name), h("button", { onclick: act(draw) }, "Back")), planView(S.job.next)); }
 function drawJob() {
@@ -370,10 +399,10 @@ async function copy(text) {
 // ---- keeping up with saves -------------------------------------------------------------------------------------
 async function refresh(force) {
   if (!S.key || !S.mod || !S.mod.imported) return;
-  const r = await get("assets"), sig = JSON.stringify([r.assets, r.lang.stamp]);
+  const r = await get("assets"), sig = JSON.stringify([r.assets, r.lang.stamp, r.github]);
   if (!force && sig === S.sig) return;
   const texts = !S.lang || S.lang.stamp !== r.lang.stamp;
-  S.sig = sig; S.assets = r.assets; S.lang = r.lang;
+  S.sig = sig; S.assets = r.assets; S.lang = r.lang; S.github = r.github;
   const m = S.mods.find(x => x.key === S.key); if (m) m.changes = waiting();
   drawSide();
   if (S.sprite && !$("drawer").hidden) {

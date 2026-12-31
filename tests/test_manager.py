@@ -11,10 +11,11 @@ import threading
 import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import lang, layout, models, pixels, publish, recordings, release, server, store, version  # noqa: E402
+from manager import github, lang, layout, models, pixels, publish, recordings, release, server, store, version  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -283,6 +284,100 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.number("1.20.1", "forge"), "1.2.0")    # refused before anything was written
         version.put(self.art, version.view(self.art)["highest"])
         self.assertEqual(self.number("1.20.1", "forge"), "1.3.0")
+
+    # ---- GitHub ----
+    def hub(self):
+        self.art.import_art(lambda *_: None)
+        return github.Github(self.art)
+
+    def rows(self, hub):
+        return {r["id"].split("/")[-1]: (r["kind"], len(r["targets"])) for r in hub.view(self.art.listing())["rows"]}
+
+    def on_github(self, v, rel):
+        return subprocess.run(["git", "--git-dir", str(self.t / "origin" / (v + ".git")), "show", "mc/%s:%s" % (v, rel)], capture_output=True).stdout
+
+    def test_pull_compare_push(self):
+        hub, tex = self.hub(), RES + "assets/demo/textures/item/"
+        self.edit("textures/item/a.png", BLUE)
+        for l in ("neoforge", "fabric"):                             # someone pushes without a word
+            self.elsewhere("1.21.11", l + "/" + tex + "v.png", GREY)
+            self.elsewhere("1.21.11", l + "/" + tex + "fresh.png", RED)
+        hub.pull(self.job)
+        self.assertEqual(self.rows(hub), {"a.png": ("send", 4), "v.png": ("newer", 2)})
+        self.assertEqual(hub.view(self.art.listing())["arrived"], ["textures/item/fresh.png"])
+        with self.assertRaisesRegex(store.Problem, "Choose which to keep"):
+            hub.push(self.job, "")
+        row, = hub.undecided()
+        self.assertEqual(self.art.old(row["id"], row["hash"]), GREY)  # both can be shown
+        hub.settle(row["id"], row["hash"], True)
+        self.assertEqual((self.art.master / "textures/item/v.png").read_bytes(), GREY)
+        self.assertEqual(self.art.outside(), {})
+        put(self.mod / "1.21.11/fabric/build.gradle", "// not finished")
+        hub.push(self.job, "")
+        self.assertEqual(self.rows(hub), {})
+        for v, l in (("1.20.1", "forge"), ("1.21.11", "fabric")):
+            self.assertEqual(self.on_github(v, l + "/" + tex + "a.png"), BLUE)
+        self.assertEqual(self.on_github("1.21.11", "fabric/build.gradle"), b"")
+        self.assertIn("Update textures", sh("git", "log", "-1", "--format=%B", cwd=self.mod / "1.20.1"))
+
+    def test_both_changed_and_keep_mine(self):
+        hub, tex = self.hub(), RES + "assets/demo/textures/item/a.png"
+        hub.pull(self.job)
+        self.assertEqual(self.rows(hub), {})
+        self.edit("textures/item/a.png", BLUE)
+        self.elsewhere("1.21.11", "fabric/" + tex, GREY)
+        put(self.mod / "1.21.11/fabric/src/New.java", b"mine")        # in the way: this version can't be pulled
+        self.elsewhere("1.21.11", "fabric/src/New.java", b"theirs")
+        with self.assertRaises(store.Problem):
+            hub.pull(self.job)
+        self.assertEqual(self.rows(hub), {"a.png": ("both", 1)})      # compared all the same
+        hub.settle_all("both", False)
+        self.assertEqual(self.rows(hub), {"a.png": ("send", 4)})
+        (self.mod / "1.21.11/fabric/src/New.java").unlink()
+        hub.pull(self.job)
+        self.assertEqual((self.rows(hub), self.art.outside()), ({"a.png": ("send", 4)}, {}))
+        hub.push(self.job, "Blue")
+        self.assertEqual(self.on_github("1.21.11", "fabric/" + tex), BLUE)
+        self.art.restore("textures/item/a.png", [v["hash"] for v in self.art.versions("textures/item/a.png") if self.art.old("textures/item/a.png", v["hash"]) == RED][0])
+        self.assertEqual(self.rows(hub), {"a.png": ("send", 4)})      # an old one brought back here isn't "newer there"
+
+    def test_same_picture_saved_by_another_program(self):
+        def again(data):                                              # the same pixels in another file
+            size = 4
+            raw = b"".join(b"\0" + data * size for _ in range(size))
+            part = lambda kind, body: len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+            return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", bytes([0, 0, 0, size, 0, 0, 0, size, 8, 6, 0, 0, 0])) + \
+                part(b"tEXt", b"Comment\0again") + part(b"IDAT", zlib.compress(raw)) + part(b"IEND", b"")
+        hub = self.hub()
+        self.edit("textures/item/a.png", again(bytes((200, 0, 0, 255))))
+        hub.pull(self.job)
+        self.assertEqual(self.rows(hub), {})
+        self.elsewhere("1.21.11", "fabric/" + RES + "assets/demo/textures/item/a.png", GREY)
+        hub.pull(self.job)
+        self.assertEqual(self.rows(hub), {"a.png": ("newer", 1)})     # only saved again here, so nothing of mine is lost
+
+    def test_export_doesnt_undo_a_pull_made_elsewhere(self):
+        """Another program pulls new art into the folder. Before, the export wrote the old art over it."""
+        for looked in (False, True):
+            hub = self.hub()
+            if looked:
+                hub.pull(self.job)
+            new = GREEN if looked else GREY
+            self.elsewhere("1.21.11", "fabric/" + RES + "assets/demo/textures/item/a.png", new)
+            if looked:
+                sh("git", "fetch", "-q", cwd=self.mod / "1.21.11")
+                hub.refresh()
+            sh("git", "pull", "-q", cwd=self.mod / "1.21.11")
+            with self.assertRaises(store.Problem):
+                self.art.export(lambda *_: None)
+            self.assertEqual(self.tex("1.21.11", "fabric", "item/a.png").read_bytes(), new)
+            aid, = self.art.outside()
+            self.art.settle(aid, next(iter(self.art.outside()[aid])), True)
+            hub.push(self.job, "")
+        self.edit("textures/item/a.png", BLUE)                        # a copy that git puts back isn't new
+        self.art.export(lambda *_: None)
+        sh("git", "checkout", "-q", "HEAD", "--", ".", cwd=self.mod / "1.21.11")
+        self.assertEqual(self.art.outside(), {})
 
     # ---- layout ----
     def test_detect(self):

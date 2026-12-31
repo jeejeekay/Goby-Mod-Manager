@@ -217,7 +217,7 @@ def commit_plan(art, versions=None):
     return out
 
 
-def commit(art, job, message, versions=None, include_new=False, ci=False):
+def commit(art, job, message, versions=None, include_new=False, ci=False, sprites_only=False):
     """Commits and pushes. Unless ci is set, GitHub is told not to build it ([skip ci])."""
     message = (message or "").strip()
     if not message:
@@ -233,6 +233,10 @@ def commit(art, job, message, versions=None, include_new=False, ci=False):
             continue
         base = top(d)
         files = r["art"] + r["code"] + (r["new"] if include_new else [])
+        if sprites_only:
+            ours = art.art_files(base, texts=False)
+            files = [n for n in r["art"] if (base / n).resolve() in ours]
+            r["refused"], r["new"] = [], []
         for n in r["refused"]:
             job.log("%s: left out %s (a jar, a very big file, or something that looks like a key)" % (label, n))
         if r["new"] and not include_new:

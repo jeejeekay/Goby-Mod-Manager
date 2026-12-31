@@ -13,7 +13,7 @@ your PC, in your browser.
   the floor each blow meets. Slow it down, step through it, turn it.
 - **Export:** puts changed art and texts into every version and loader at once. Only files that differ are written. If something
   was changed in the mod's own folders, it asks which one to keep instead of writing over it.
-- **Release:** update from git, build with the right Java for each Minecraft version, commit and push, and upload to
+- **Release:** update from git, give the mod its next version number, build with the right Java for each Minecraft version, commit and push, and upload to
   Modrinth and CurseForge. Run one step or all of them.
 
 ## Starting it
@@ -139,6 +139,14 @@ The page only answers this PC, and only requests made by the page itself.
 
 `settings.json` in the data folder: `order` (mod order in the list) and `java_folders` (more places to look for JDKs) and
 `minecraft_folders` (more places to look for copies of the game, one folder per version).
+
+## Version numbers
+
+The **Version** step sets `mod_version` in every `gradle.properties` of the mod (and in a `.json` or `.properties` file at the
+top of an extra branch that has it). It offers the next number for a fix, an addition or a big change, or takes one you type,
+and shows where the versions don't have the same number now. **Versions** at the top limits it to some Minecraft versions.
+Only that line changes. A number lower than one that is already committed is refused. Counting goes on from the last
+commit, so running the steps again after a failed build doesn't skip a number.
 
 ## Builds and GitHub
 

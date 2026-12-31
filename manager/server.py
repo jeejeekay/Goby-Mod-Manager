@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import layout, models, publish, recordings, release
+from . import layout, models, publish, recordings, release, version
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes
 
@@ -180,6 +180,9 @@ class App:
     def get_models(self, q):
         return models.views(self.art(q["mod"]), self.store.settings(), q["id"])
 
+    def get_version(self, q):
+        return version.view(self.art(q["mod"]))
+
     def get_commit(self, q):
         return {"rows": release.commit_plan(self.art(q["mod"]))}
 
@@ -279,12 +282,16 @@ class App:
         """Runs the ticked steps in order. The upload step only makes the plan; post_upload carries it out."""
         k, steps = b["mod"], b["steps"]
         p, a = self.store.profile(k), self.art(k)
-        if "commit" in steps and not (b.get("message") or "").strip():
+        number = (b.get("number") or "").strip()
+        if "version" in steps and not number:
+            raise Problem("Pick the new version number first")
+        message = (b.get("message") or "").strip() or ("Version " + number if "version" in steps else "")
+        if "commit" in steps and not message:
             raise Problem("Write a line about what changed first")
         versions, loaders = b.get("versions") or None, b.get("loaders") or None
 
         def work(job):
-            for s in ("update", "export", "build", "commit", "upload"):
+            for s in ("update", "version", "export", "build", "commit", "upload"):
                 if s not in steps and not (s == "export" and "build" in steps and a.state["imported"]):
                     continue
                 job.check()
@@ -292,13 +299,15 @@ class App:
                 job.log("\n#### %s" % s.capitalize())
                 if s == "update":
                     release.update(a, job, versions, bool(b.get("get_new")))
+                elif s == "version":
+                    version.put(a, number, versions, job.log)
                 elif s == "export":
                     a.export(job.log)
                     a.lang.export(job.log)
                 elif s == "build":
                     release.build(self.store, a, job, versions, loaders, bool(b.get("tests")), b.get("install", True))
                 elif s == "commit":
-                    release.commit(a, job, b["message"], versions, bool(b.get("include_new")), bool(b.get("ci")))
+                    release.commit(a, job, message, versions, bool(b.get("include_new")), bool(b.get("ci")))
                 else:
                     plan = publish.plan(p)
                     self.plans = {plan["id"]: (k, plan)}

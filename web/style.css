@@ -88,6 +88,7 @@ button[aria-pressed=true]:hover:not(:disabled) { background: var(--accent); filt
 .step > input { margin-top: 4px; width: 16px; height: 16px; } .step strong { display: block; }
 .step .in { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
 .step .in input[type=text] { flex: 1 1 320px; }
+.step .now { flex: 1 0 100%; } .step .now strong, .picks strong { display: inline; } .picks { display: flex; flex-wrap: wrap; gap: 8px; } .picks button { padding: 4px 10px; } .step .in .picks input[type=text] { flex: 0 0 110px; width: 110px; }
 label.tick { display: inline-flex; gap: 6px; align-items: center; }
 table { border-collapse: collapse; width: 100%; } th { text-align: left; font-weight: 600; color: var(--dim); }
 td, th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }

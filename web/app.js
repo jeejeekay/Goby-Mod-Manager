@@ -67,7 +67,7 @@ async function pick(key, tab) {
   S.mod = await get("mod");
   const now = S.mod.imported ? await get("assets") : { assets: [], lang: null };
   S.assets = now.assets; S.lang = now.lang;
-  S.rel = { steps: { update: true, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "" };
+  S.rel = { steps: { update: true, version: false, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "", number: "" };
   $("drawer").hidden = true;
   drawSide(); await draw();
 }
@@ -248,7 +248,7 @@ async function releasePage() {
     h("input", { type: "checkbox", id: "s-" + k, checked: R.steps[k], onchange: e => { R.steps[k] = e.target.checked; } }),
     h("div", {}, h("label", { htmlFor: "s-" + k }, h("strong", {}, name), h("span", { class: "dim" }, text)), inside.length ? h("div", { class: "in" }, inside) : null));
   const log = h("textarea", { rows: 4, value: S.mod.changelog, "aria-label": "Changelog", onchange: act(async e => { await post("changelog", { text: e.target.value }); S.mod.changelog = e.target.value; toast("Changelog saved"); }) });
-  const what = h("div");
+  const what = h("div"), vers = await get("version");
   const run = act(async () => {
     const steps = Object.keys(R.steps).filter(k => R.steps[k]);
     if (!steps.length) throw new Error("Tick at least one step");
@@ -264,20 +264,41 @@ async function releasePage() {
         } }), b.version))))),
     h("div", { class: "steps" },
     step("update", "1. Update", "Get the newest code from GitHub.", tick(R, "get_new", "Also get Minecraft versions that aren't on this PC yet")),
-    step("export", "2. Export", "Put your sprites and texts into every version."),
-    step("build", "3. Build", "Make the jars on this PC, newest version first. It stops at the first failure and writes a report for the chat.",
+    vers.next ? step("version", "2. Version", "Give the mod a new version number.", versionPicker(vers)) : null,
+    step("export", "3. Export", "Put your sprites and texts into every version."),
+    step("build", "4. Build", "Make the jars on this PC, newest version first. It stops at the first failure and writes a report for the chat.",
       S.mod.has_tests ? tick(R, "tests", "Run the mod's tests too (slower)") : null, S.mod.profile.install ? tick(R, "install", "Put the jar in the game") : null),
-    step("commit", "4. Commit and push", "Send sprites, texts and code changes to GitHub.",
-      h("input", { type: "text", placeholder: "What changed", value: R.message, "aria-label": "What changed", oninput: e => { R.message = e.target.value; } }),
+    step("commit", "5. Commit and push", "Send sprites, texts and code changes to GitHub.",
+      h("input", { type: "text", placeholder: R.steps.version && R.number ? "Version " + R.number : "What changed", id: "message", value: R.message, "aria-label": "What changed", oninput: e => { R.message = e.target.value; } }),
       tick(R, "ci", "Also build on GitHub", "Off: the push says [skip ci], so GitHub doesn't build it"), tick(R, "include_new", "Include new files that aren't art or texts"),
       h("button", { class: "link", onclick: act(async () => {
         const r = await get("commit");
         what.replaceChildren(h("table", {}, h("tr", {}, ["Version", "Art and texts", "Other changes", "New files", "Always left out"].map(t => h("th", {}, t))),
           r.rows.map(x => h("tr", {}, h("td", {}, x.label), h("td", {}, x.art.length), h("td", {}, x.code.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.new.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.refused.map(f => h("div", { class: "mono" }, f)))))));
       }) }, "See what would go")), what,
-    step("upload", "5. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.",
+    step("upload", "6. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.",
       Object.keys(SITES).filter(x => (S.mod.profile.upload || {})[x]).map(keyBox), log,
       h("span", { class: "dim" }, "Keys are only kept until you close the manager. A Modrinth key needs Read projects, Read versions and Create versions.")))];
+}
+
+/* The mod's numbers as they are now, and buttons for the next one. Nothing is written until the steps run. */
+function versionPicker(v) {
+  const R = S.rel, all = v.places.map(p => p.target), by = new Map(), open = v.places.some(p => p.committed !== p.number);
+  for (const p of v.places) by.set(p.number, [...(by.get(p.number) || []), p.target]);
+  const other = h("input", { type: "text", size: 10, placeholder: "Other", "aria-label": "Another version number", oninput: e => choose(e.target.value.trim(), true) });
+  const picks = [["Fix", v.next.fix], ["Addition", v.next.addition], ["Big change", v.next.big]];
+  if (new Set(v.places.map(p => p.committed)).size > 1) picks.unshift(["Same everywhere", v.highest]);
+  const buttons = picks.map(([t, n]) => h("button", { onclick: () => choose(R.number === n ? "" : n) }, t + " ", h("strong", {}, n)));
+  const choose = (n, typed) => {
+    R.number = n; R.steps.version = !!n;
+    buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(picks[i][1] === n)));
+    if (!typed) other.value = n && !picks.some(p => p[1] === n) ? n : "";
+    if ($("s-version")) $("s-version").checked = !!n;
+    if ($("message")) $("message").placeholder = n ? "Version " + n : "What changed";
+  };
+  choose(R.number);
+  return [h("div", { class: "now" }, [...by].map(([n, ts]) => h("div", {}, "Now ", h("strong", {}, n), by.size > 1 ? h("span", { class: "dim" }, " in " + whereText(ts, all)) : null)),
+    open ? h("div", { class: "dim" }, "Not all of this is committed yet.") : null), h("div", { class: "picks" }, buttons, other)];
 }
 
 const SITES = { modrinth: "Modrinth", curseforge: "CurseForge" };
@@ -326,7 +347,7 @@ async function pollJob() {
   if (S.job && j.count < S.lines.length) S.lines = [];
   S.lines.push(...j.lines); S.job = j;
   drawJob();
-  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; await pick(S.key, t); S.rel = rel; await draw(); } if (j.next) showPlan(); }
+  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; if (j.state === "done" && rel.steps.version) { rel.steps.version = false; rel.number = ""; } await pick(S.key, t); S.rel = rel; await draw(); } if (j.next) showPlan(); }
 }
 function showPlan() { $("main").replaceChildren(h("div", { class: "top" }, h("h1", {}, S.mods.find(m => m.key === S.job.next.mod).name), h("button", { onclick: act(draw) }, "Back")), planView(S.job.next)); }
 function drawJob() {

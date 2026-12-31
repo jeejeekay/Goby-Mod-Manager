@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import lang, layout, models, pixels, publish, recordings, release, server, store  # noqa: E402
+from manager import lang, layout, models, pixels, publish, recordings, release, server, store, version  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -242,6 +242,47 @@ class ManagerTest(unittest.TestCase):
                 lang.entries(bad)
         self.assertEqual(lang.change(b"{}", {"a": "1"}), b'{\n  "a": "1"\n}')
         self.assertEqual(lang.change(b'{"a":[1, 2],"b":"x"}', {"a": "\0[1, 2]", "b": "y"}), b'{"a":[1, 2],"b":"y"}')
+
+    # ---- version numbers ----
+    def number(self, v, l):
+        return re.search("mod_version=(.*)", (self.mod / v / l / "gradle.properties").read_text()).group(1)
+
+    def test_version_numbers(self):
+        for now, fix, addition, big in (("1.7", "1.7.1", "1.8", "2.0"), ("1.10.3", "1.10.4", "1.11.0", "2.0.0")):
+            self.assertEqual(version.following(now), {"fix": fix, "addition": addition, "big": big})
+        src = self.art.dir / "branches/source"
+        put(src / "versions.json", '{\n  "mod": {"mod_version": "1.2.0", "x": "1.2.0"}\n}\n')
+        for a in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "start"]):
+            sh("git", *a, cwd=src)
+        self.store.save_profile("Demo", dict(self.profile, extra_branches=[{"branch": "source"}]))
+        props = self.mod / "1.20.1/forge/gradle.properties"
+        before = b"# mod_version is below\r\nmod_version = 1.2.0  # keep\r\nminecraft_version=1.20.1\r\n"
+        props.write_bytes(before)
+        sh("git", "commit", "-qam", "written differently", cwd=self.mod / "1.20.1")
+        version.put(self.art, "1.2.1", None, self.job.log)
+        self.assertEqual(props.read_bytes(), before.replace(b"1.2.0", b"1.2.1"))
+        self.assertEqual(json.loads((src / "versions.json").read_text())["mod"], {"mod_version": "1.2.1", "x": "1.2.0"})
+        v = version.view(self.art)
+        self.assertEqual((len(v["places"]), {p["number"] for p in v["places"]}), (5, {"1.2.1"}))
+        self.assertEqual(v["next"]["fix"], "1.2.1")                  # not committed yet, so it isn't counted up twice
+        for bad in ("", "2", "1.2-beta", "1.2 .3", "v1.3"):
+            with self.assertRaises(store.Problem):
+                version.put(self.art, bad)
+
+    def test_version_in_some_and_a_pull(self):
+        version.put(self.art, "1.3.0", ["1.21.11"], self.job.log)
+        self.assertEqual((self.number("1.20.1", "forge"), self.number("1.21.11", "fabric")), ("1.2.0", "1.3.0"))
+        theirs = (self.mod / "1.21.11/fabric/gradle.properties").read_text().replace("1.3.0", "1.2.0")
+        self.elsewhere("1.21.11", "fabric/gradle.properties", theirs + "helper_version=2\n")
+        release.update(self.art, self.job)
+        self.assertEqual(self.number("1.21.11", "fabric"), "1.3.0")
+        self.assertIn("helper_version=2", (self.mod / "1.21.11/fabric/gradle.properties").read_text())
+        release.commit(self.art, self.job, "Version 1.3.0")
+        with self.assertRaisesRegex(store.Problem, "already at 1.3.0"):
+            version.put(self.art, "1.2.1")
+        self.assertEqual(self.number("1.20.1", "forge"), "1.2.0")    # refused before anything was written
+        version.put(self.art, version.view(self.art)["highest"])
+        self.assertEqual(self.number("1.20.1", "forge"), "1.3.0")
 
     # ---- layout ----
     def test_detect(self):

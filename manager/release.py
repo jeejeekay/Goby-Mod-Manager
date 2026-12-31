@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import layout
+from . import layout, version
 from .art import blob, read
 from .store import Problem, quiet_flags, write_bytes
 
@@ -144,8 +144,13 @@ def update(art, job, versions=None, get_new=False):
                 continue
             names = [n for n in git(d, "diff", "--name-only", "-z", "--no-renames", "HEAD..." + new).split("\0") if n]
             if names:
-                take_back(base, art.art_files(base), {(base / n).resolve() for n in names})
-                git(d, "merge", "--ff-only", new)
+                coming = {(base / n).resolve() for n in names}
+                take_back(base, art.art_files(base), coming)
+                aside = version.set_aside(base, coming)
+                try:
+                    git(d, "merge", "--ff-only", new)
+                finally:
+                    version.put_back(aside)
             if bundle.is_file():
                 done = bundle.parent / "applied"
                 done.mkdir(exist_ok=True)

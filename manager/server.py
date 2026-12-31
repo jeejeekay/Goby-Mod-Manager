@@ -344,7 +344,8 @@ class App:
                     a.export(job.log)
                     a.lang.export(job.log)
                 elif s == "build":
-                    release.build(self.store, a, job, versions, loaders, bool(b.get("tests")), b.get("install", True))
+                    release.build(self.store, a, job, versions, loaders, bool(b.get("tests")), b.get("install", True),
+                                  rebuild=bool(b.get("rebuild")))
                 elif s == "commit":
                     release.commit(a, job, message, versions, bool(b.get("include_new")), bool(b.get("ci")))
                     self.hub(k).refresh()

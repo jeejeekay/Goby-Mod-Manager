@@ -67,7 +67,7 @@ async function pick(key, tab) {
   S.mod = await get("mod");
   const now = S.mod.imported ? await get("assets") : { assets: [], lang: null };
   S.assets = now.assets; S.lang = now.lang; S.github = now.github; S.hub = null;
-  S.rel = { steps: { update: true, version: false, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "", number: "" };
+  S.rel = { steps: { update: true, version: false, export: true, build: true, commit: true, upload: false }, versions: null, tests: false, rebuild: false, ci: false, include_new: false, install: S.mod.profile.install_ticked !== false, get_new: false, message: "", number: "" };
   $("drawer").hidden = true;
   drawSide(); await draw();
 }
@@ -313,6 +313,7 @@ async function releasePage() {
     vers.next ? step("version", "2. Version", "Give the mod a new version number.", versionPicker(vers)) : null,
     step("export", "3. Export", "Put your sprites and texts into every version."),
     step("build", "4. Build", "Make the jars on this PC, newest version first. It stops at the first failure and writes a report for the chat.",
+      tick(R, "rebuild", "Build every version again, also those that didn't change"),
       S.mod.has_tests ? tick(R, "tests", "Run the mod's tests too (slower)") : null, S.mod.profile.install ? tick(R, "install", "Put the jar in the game") : null),
     step("commit", "5. Commit and push", "Send sprites, texts and code changes to GitHub.",
       h("input", { type: "text", placeholder: R.steps.version && R.number ? "Version " + R.number : "What changed", id: "message", value: R.message, "aria-label": "What changed", oninput: e => { R.message = e.target.value; } }),

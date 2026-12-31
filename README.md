@@ -170,6 +170,10 @@ commit, so running the steps again after a failed build doesn't skip a number.
 
 ## Builds and GitHub
 
+A version is only built if something that goes into its jar changed since the last one: its files (committed or not), the
+jars it builds against, Java or the build settings. Otherwise the jar is kept, which the log says. Changing the other
+loader, a `.md` file or `.github` doesn't count. **Build every version again** builds all of them anyway.
+
 Builds run on your PC, newest Minecraft version first, and stop at the first failure. **Copy for chat** then copies a
 short report with the errors. Pushes carry `[skip ci]`, so GitHub Actions doesn't build every small change. Tick
 **Also build on GitHub** for the pushes that should be built there.

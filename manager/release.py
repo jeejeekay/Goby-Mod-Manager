@@ -1,4 +1,6 @@
 """Update from git, build on this PC, commit and push."""
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -10,7 +12,7 @@ from pathlib import Path
 
 from . import layout, version
 from .art import blob, read
-from .store import Problem, quiet_flags, write_bytes
+from .store import Problem, quiet_flags, read_json, write_bytes, write_json
 
 JAR = re.compile(r"^(?P<mod>.+?)-(?P<loader>fabric|forge|neoforge|quilt)-(?P<mc>mc[0-9.]+(?:-[0-9.]+)?|[0-9.]+)"
                  r"-(?P<ver>[0-9][^-]*)\.jar$")
@@ -501,8 +503,9 @@ def jars_dir(profile):
     return Path(profile["path"]) / profile.get("jars", "jars")
 
 
-def needed_jars(store, profile, project, version, loader, job):
-    """Copies jars of the mods this one builds against into its libs folder."""
+def needed(store, profile, version, loader):
+    """[(folder, jar)] of the mods this one builds against."""
+    out = []
     for n in profile.get("needs", []):
         other = store.profile(n["mod"])
         fits = [f for f in jars_dir(other).glob("*.jar") for m in [JAR.match(f.name)]
@@ -510,8 +513,14 @@ def needed_jars(store, profile, project, version, loader, job):
                 (m.group("mc") in (version, "mc" + version) or m.group("mc").endswith("-" + version))]
         if not fits:
             raise Problem("No %s jar for %s %s. Build that mod first." % (other["name"], loader, version))
-        best = max(fits, key=lambda f: f.stat().st_mtime)
-        libs = project / n.get("into", "libs")
+        out.append((n.get("into", "libs"), max(fits, key=lambda f: f.stat().st_mtime)))
+    return out
+
+
+def needed_jars(store, profile, project, version, loader, job):
+    """Copies jars of the mods this one builds against into its libs folder."""
+    for into, best in needed(store, profile, version, loader):
+        libs = project / into
         libs.mkdir(exist_ok=True)
         mod = JAR.match(best.name).group("mod")
         for f in libs.glob(mod + "-*.jar"):
@@ -559,13 +568,44 @@ def clear_caches(project):
             shutil.rmtree(str(home / "caches" / m.group(1).decode() / sub), ignore_errors=True)
 
 
-def build(store, art, job, versions=None, loaders=None, tests=False, install=True, stop_early=True):
-    """Builds jars into the mod's jars folder. A failure leaves a report to paste into a chat."""
+def fingerprint(store, profile, repo, project, version, loader, major):
+    """Changes whenever something that goes into this jar does: the files of the version folder as they are now (also when
+    not committed yet), the jars it builds against, Java and the build settings. "" if that can't be told."""
+    if not is_repo(project):
+        return ""
+    base, mine = top(project), project.resolve()
+    skip = [d.resolve() for _, d in layout.loader_projects(repo) if d.resolve() != mine and d.resolve() not in mine.parents]
+    skip += [mine / n.get("into", "libs") for n in profile.get("needs", [])] + [jars_dir(profile).resolve(), base / ".github"]
+    skip = [s.relative_to(base).as_posix() + "/" for s in skip if base in s.parents]
+    files = {}
+    for line in git(base, "ls-tree", "-r", "-z", "HEAD").split("\0"):
+        if "\t" in line:
+            meta, name = line.split("\t", 1)
+            files[name] = meta.split()[2]
+    dirty = []
+    for st, name in status(base):
+        if st == "??" and name.endswith(".jar"):
+            continue
+        files.pop(name, None)
+        if (base / name).is_file():
+            dirty.append(name)
+    for i in range(0, len(dirty), 100):     # as git would store them, so that a commit in between changes nothing
+        part = dirty[i:i + 100]
+        files.update(zip(part, git(base, "hash-object", "--", *part).split()))
+    # Notes for people aren't in the jar.
+    use = {n: h for n, h in files.items() if not n.startswith(tuple(skip)) and not (n.endswith(".md") and "src/" not in n)}
+    jars = [(into, f.name, blob(f.read_bytes(), f.name)) for into, f in needed(store, profile, version, loader)]
+    return hashlib.sha1(json.dumps([sorted(use.items()), jars, major, profile.get("build_args"), profile.get("jar_name")]).encode()).hexdigest()
+
+
+def build(store, art, job, versions=None, loaders=None, tests=False, install=True, stop_early=True, rebuild=False):
+    """Builds jars into the mod's jars folder. A failure leaves a report to paste into a chat. A version that didn't change
+    since its jar was built keeps that jar, unless rebuild is set."""
     p = art.profile
     for n in p.get("hold_if", []):
         if (Path(p["path"]) / n).exists():
             raise Problem("%s is waiting in the mod's folder. Apply it first (with the mod's own script)." % n)
-    todo = [(v, l, d) for v, repo in layout.repos(p["path"]) if not versions or v in versions
+    todo = [(v, l, d, repo) for v, repo in layout.repos(p["path"]) if not versions or v in versions
             for l, d in layout.loader_projects(repo) if not loaders or l in loaders]
     if not todo:
         raise Problem("Nothing to build")
@@ -574,9 +614,32 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
     out = jars_dir(p)
     out.mkdir(parents=True, exist_ok=True)
     results, failed = [], []
-    for v, l, d in todo:
+    built = read_json(art.dir / "built.json") or {}
+
+    def look(item):
+        v, l, d, repo = item
+        try:
+            return fingerprint(store, p, repo, d, v, l, java_for(p, v, l))
+        except (Problem, OSError):
+            return ""       # the build itself says what is wrong
+    for (v, l, d, _), mark in zip(todo, each(todo, look)):
         job.check()
-        major = java_for(p, v, l)
+        major, k = java_for(p, v, l), "%s/%s" % (v, l)
+        was = built.get(k, {})
+        if mark and not rebuild and was.get("mark") == mark and (was.get("tested") or not tests) and \
+                blob(read(out / was["jar"]) or b"", was["jar"]) == was["hash"]:
+            job.log("== %s %s: nothing changed, keeping %s" % (v, l, was["jar"]))
+            try:
+                if install:
+                    put_in_game(p, v, l, out / was["jar"], job)
+                results.append({"version": v, "loader": l, "ok": True, "jar": was["jar"], "kept": True, "minutes": 0})
+            except Problem as e:
+                job.log("  FAILED: %s" % e)
+                results.append({"version": v, "loader": l, "ok": False, "why": str(e), "minutes": 0})
+                failed.append((v, l, d, str(e), []))
+                if stop_early:
+                    break
+            continue
         jdk = find_jdk(major, store.settings())
         job.log("== %s %s (Java %d)" % (v, l, major))
         started, lines0 = time.time(), job.mark()
@@ -617,6 +680,8 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
             set_aside(out, name, v)
             shutil.copyfile(str(jar), str(out / name))
             job.log("  made %s" % name)
+            built[k] = {"mark": mark, "jar": name, "hash": blob(read(out / name), name), "tested": bool(tests)}
+            write_json(art.dir / "built.json", built)
             if install:
                 put_in_game(p, v, l, out / name, job)
             results.append({"version": v, "loader": l, "ok": True, "jar": name, "minutes": minutes(started)})
@@ -627,6 +692,8 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
             if stop_early:
                 break
     job.results = results
+    kept = sum(bool(r.get("kept")) for r in results)
+    job.log("Jars: %d built, %d kept because nothing changed" % (sum(r["ok"] for r in results) - kept, kept))
     if failed:
         job.report = report(p, failed, results, len(todo))
         raise Problem("%d of %d builds failed. The report for the chat is ready to copy." % (len(failed), len(todo)))
@@ -655,6 +722,9 @@ def put_in_game(p, version, loader, jar, job):
         mods = Path(os.path.expandvars(i["mods_folder"]))
         if not mods.is_dir():
             raise Problem("No such mods folder: %s" % mods)
+        there = {f for g in i.get("replaces", []) for f in mods.glob(g)} - {mods / jar.name}
+        if not there and read(mods / jar.name) == jar.read_bytes():
+            continue        # already in the game
         keep = jar.parent / "old" / "from-game"
         try:
             for g in i.get("replaces", []):

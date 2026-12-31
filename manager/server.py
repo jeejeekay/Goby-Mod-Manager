@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import socket
 import sys
 import threading
 import time
@@ -372,6 +373,10 @@ class App:
 
 class Handler(BaseHTTPRequestHandler):
     app = None
+    protocol_version = "HTTP/1.1"       # the browser keeps its connections instead of making one for every picture
+    timeout = 120
+    wbufsize = -1
+    disable_nagle_algorithm = True
     types = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 
     def log_message(self, *a):
@@ -465,7 +470,7 @@ def main():
     except Problem as e:
         sys.exit(str(e))
     Handler.app = app
-    url = "http://localhost:%d/" % PORT
+    url = "http://127.0.0.1:%d/" % PORT
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
@@ -473,6 +478,12 @@ def main():
         webbrowser.open(url)
         return
     server.daemon_threads = True
+    try:    # "localhost" means ::1 first on Windows; nobody listening there costs a wait on every connection
+        class Six(ThreadingHTTPServer):
+            address_family, daemon_threads = socket.AF_INET6, True
+        threading.Thread(target=Six(("::1", PORT), Handler).serve_forever, daemon=True).start()
+    except OSError:
+        pass
     threading.Thread(target=app.watch, daemon=True).start()
     print("Mod manager: %s\nData folder: %s\nClose this window to stop it." % (url, app.store.dir))
     if "--no-browser" not in sys.argv:

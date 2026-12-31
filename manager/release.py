@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import layout, version
@@ -30,9 +31,53 @@ def git(repo, *args, check=True):
     return out
 
 
+def each(items, fn):
+    """fn for every item, several at a time: starting git is slow on Windows, waiting for it isn't."""
+    items = list(items)
+    if len(items) < 2:
+        return [fn(i) for i in items]
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(fn, items))
+
+
+def root(d):
+    """The top folder of the repo that d is in, or None. Found without starting git."""
+    d = Path(d).resolve()
+    return next((p for p in [d] + list(d.parents) if (p / ".git").exists()), None)
+
+
+def head(d):
+    """The commit a folder is at, or "". Read from git's own files, because pages ask this for every version."""
+    base = root(d)
+    if not base:
+        return ""
+    try:
+        own = base / ".git"
+        if own.is_file():       # a worktree or submodule: the file says where the real folder is
+            own = (base / own.read_text("utf-8").split(":", 1)[1].strip()).resolve()
+        shared = own / "commondir"
+        shared = (own / shared.read_text("utf-8").strip()).resolve() if shared.is_file() else own
+        at = (own / "HEAD").read_text("utf-8").strip()
+        if at.startswith("ref:"):
+            ref, at = at[4:].strip(), ""
+            for place in (own, shared):
+                if (place / ref).is_file():
+                    at = (place / ref).read_text("utf-8").strip()
+                    break
+            else:
+                packed = shared / "packed-refs"
+                for line in packed.read_text("utf-8").splitlines() if packed.is_file() else []:
+                    if line.endswith(" " + ref):
+                        at = line.split()[0]
+        if re.match(r"^[0-9a-f]{40,64}$", at):
+            return at
+    except (OSError, ValueError, IndexError):
+        pass
+    return git(base, "rev-parse", "--verify", "-q", "HEAD", check=False).strip()
+
+
 def is_repo(d):
-    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True,
-                          **quiet_flags()).returncode == 0
+    return bool(head(d))
 
 
 def status(repo):
@@ -42,7 +87,10 @@ def status(repo):
 
 
 def top(repo):
-    return Path(git(repo, "rev-parse", "--show-toplevel").strip()).resolve()
+    found = root(repo)
+    if not found:
+        raise Problem("%s isn't in a git folder" % repo)
+    return found
 
 
 def work_folders(art, versions=None):
@@ -193,12 +241,14 @@ def update(art, job, versions=None, get_new=False):
 
 def commit_plan(art, versions=None):
     """What a commit would hold, per version: art, other changed files, new files (ticked by hand), refused files."""
-    out = []
-    for label, d in work_folders(art, versions):
+    known = art.targets(), art.lang.folders()
+
+    def look(item):
+        label, d = item
         if not is_repo(d):
-            continue
+            return None
         base = top(d)
-        ours = art.art_files(base)
+        ours = art.art_files(base, known=known)
         row = {"label": label, "art": [], "code": [], "new": [], "refused": [], "ahead": 0}
         for st, name in status(d):
             f = base / name
@@ -213,8 +263,8 @@ def commit_plan(art, versions=None):
                 row["code"].append(name)
         ahead = git(d, "rev-list", "--count", "@{u}..HEAD", check=False).strip()
         row["ahead"] = int(ahead) if ahead.isdigit() else 0
-        out.append(row)
-    return out
+        return row
+    return [r for r in each(work_folders(art, versions), look) if r]
 
 
 def commit(art, job, message, versions=None, include_new=False, ci=False, sprites_only=False):

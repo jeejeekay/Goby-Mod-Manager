@@ -54,20 +54,28 @@ def places(art, versions=None):
     return out
 
 
+KNOWN = {}      # (file, commit) -> number
+
+
 def committed(files):
-    """{file: its number in the last commit}, asking git only about files that differ from it."""
+    """{file: its number in the last commit, or as it is if it isn't in git}"""
     from .art import read
-    from .release import git, is_repo
-    out, repos = {}, {}
+    from .github import contents
+    from .release import each, head, root
+    at = {f: (str(f), head(f.parent)) for f in files}
+    ask = {}
     for f in files:
-        repos.setdefault(f.parent, []).append(f)
-    for d, fs in repos.items():
-        there = is_repo(d)
-        dirty = git(d, "diff", "HEAD", "--name-only", "--relative", "--", *[f.name for f in fs], check=False).split() if there else []
-        for f in fs:
-            data = git(d, "show", "HEAD:./" + f.name, check=False).encode() if f.name in dirty else read(f)
-            out[f] = read_number(data, f.name)
-    return out
+        if at[f][1] and at[f] not in KNOWN:
+            ask.setdefault(root(f.parent), []).append(f)
+
+    def look(item):
+        base, fs = item
+        names = {f: "HEAD:" + f.resolve().relative_to(base).as_posix() for f in fs}
+        found = contents(base, list(names.values()))
+        for f, name in names.items():
+            KNOWN[at[f]] = read_number(found.get(name), f.name)
+    each(ask.items(), look)
+    return {f: KNOWN[at[f]] if at[f][1] else read_number(read(f), f.name) for f in files}
 
 
 def following(number):

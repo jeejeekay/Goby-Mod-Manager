@@ -272,8 +272,8 @@ class Lang:
 
     def head(self, folder, cache):
         if folder not in cache:
-            r = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, **quiet_flags())
-            cache[folder] = r.stdout.decode().strip() if r.returncode == 0 else ""
+            from .release import head
+            cache[folder] = head(folder)
         return cache[folder]
 
     def sync(self, log=print):
@@ -526,16 +526,20 @@ class Lang:
             log("Texts finished: %d files written" % written)
             return written
 
-    def files(self, repo):
+    def files(self, repo, known=None):
         """Every lang file under a repo that export() may have written, and the hash it was given."""
         out = {}
-        folders = self.folders() if self.state else {}
+        folders = {}
+        for t, ids in ((known if known is not None else self.folders()) if self.state else {}).items():
+            for ns, d in ids.items():
+                d = d.resolve()
+                if repo in d.parents:
+                    folders[t, ns] = d
         for fid, s in self.state.items():
             ns, name = fid.split("/")
             for t, h in s["put"].items():
-                f = folders[t][ns] / name if ns in folders.get(t, {}) else None
-                if f and repo in f.resolve().parents:
-                    out[f.resolve()] = h
+                if (t, ns) in folders:
+                    out[folders[t, ns] / name] = h
         return out
 
     # ---- for the page ---------------------------------------------------------------------------------------

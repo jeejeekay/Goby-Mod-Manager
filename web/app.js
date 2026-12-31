@@ -74,19 +74,27 @@ async function pick(key, tab) {
 
 // ---- pages -----------------------------------------------------------------------------------------------------
 const TABS = { sprites: "Sprites", lang: "Languages", moves: "Moves", changes: "Changes", release: "Release", settings: "Settings" };
+let drawing = 0;
 async function draw() {
-  const m = $("main");
+  const m = $("main"), mine = ++drawing;
   await L.saving;
+  if (mine !== drawing) return;          // another tab was clicked meanwhile
   if (!S.key) return m.replaceChildren(...addPage());
   const has = S.mod.recordings && S.mod.recordings.length;                      // moves only show up for mods that recorded some
   if (S.tab === "moves" && !has) S.tab = "sprites";
   const head = h("div", { class: "top" }, h("h1", {}, S.mod.profile.name),
     h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).filter(([k]) => k !== "moves" || has).map(([k, t]) =>
-      h("button", { role: "tab", id: "tab-" + k, "aria-selected": String(S.tab === k), onclick: act(async () => { S.tab = k; await draw(); }) },
+      h("button", { role: "tab", id: "tab-" + k, "aria-selected": String(S.tab === k), onclick: () => { S.tab = k; draw().catch(e => toast(e.message)); } },
         t + (k === "changes" && waiting() ? " (" + waiting() + ")" : "")))));
   const stale = S.stale ? h("div", { class: "note" }, "The manager was updated while running. Close its window and run start.bat again.") : null;
-  const body = !S.mod.imported && ["sprites", "lang", "changes"].includes(S.tab) ? importPage()
-    : await { sprites: spritesPage, lang: langPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab]();
+  // Show the click at once, and say so if the page takes a moment.
+  m.querySelectorAll(".tabs button").forEach(b => b.setAttribute("aria-selected", String(b.id === "tab-" + S.tab)));
+  const wait = m.dataset.tab === S.key + S.tab ? 0 : setTimeout(() => { if (mine === drawing) m.replaceChildren(head, h("p", { class: "dim" }, "Loading\u2026")); }, 150);
+  let body;
+  try { body = !S.mod.imported && ["sprites", "lang", "changes"].includes(S.tab) ? importPage()
+    : await { sprites: spritesPage, lang: langPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab](); } finally { clearTimeout(wait); }
+  if (mine !== drawing) return;
+  m.dataset.tab = S.key + S.tab;
   m.replaceChildren(...[head, stale, ...[body].flat(3)].filter(Boolean));
 }
 const changed = () => S.assets.filter(a => a.change);

@@ -21,6 +21,21 @@ def out(repo, *args, stdin=None):
     return r.stdout if r.returncode == 0 else b""
 
 
+def contents(repo, names):
+    """{name: content} of several git objects (hashes, or HEAD:path) in one go."""
+    data, res, i = out(repo, "cat-file", "--batch", stdin="\n".join(names).encode() + b"\n") if names else b"", {}, 0
+    for name in names:
+        end = data.find(b"\n", i)
+        if end < 0:
+            break
+        line, i = data[i:end], end + 1
+        if not line.endswith(b" missing"):
+            size = int(line.split()[2])
+            res[name] = data[i:i + size]
+            i += size + 1
+    return res
+
+
 class Repo:
     """What one version folder's branch holds on GitHub, as of the last fetch."""
 
@@ -48,19 +63,7 @@ class Repo:
         return self.log_.get(name, {})
 
     def read(self, hashes):
-        """{hash: content}, in one go."""
-        hashes, data, res, i = sorted(hashes), b"", {}, 0
-        if hashes:
-            data = out(self.top, "cat-file", "--batch", stdin="\n".join(hashes).encode() + b"\n")
-        while i < len(data):
-            end = data.index(b"\n", i)
-            head = data[i:end].split()
-            i = end + 1
-            if len(head) == 3:
-                size = int(head[2])
-                res[head[0].decode()] = data[i:i + size]
-                i += size + 1
-        return res
+        return contents(self.top, sorted(hashes))
 
 
 class Github:
@@ -76,9 +79,11 @@ class Github:
             if not art.state["imported"]:
                 return
             targets, repos, missing = art.targets(), [], []
-            for label, d in release.work_folders(art):
-                if release.is_repo(d) and release.has_upstream(d):
-                    repos.append(Repo(d))
+            work = release.work_folders(art)
+            for (label, _), repo in zip(work, release.each(work, lambda w: Repo(w[1]) if release.is_repo(w[1]) and
+                                                           release.has_upstream(w[1]) else None)):
+                if repo:
+                    repos.append(repo)
                 else:
                     missing.append(label)
             where = {}      # (target, root) -> (repo, path of the root in it)

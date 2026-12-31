@@ -46,7 +46,7 @@ async function langPage() {
       && words.every(w => (r.key + "\n" + shown.map(c => (r.text[c] || "") + Object.values(r.over[c] || {}).join("\n")).join("\n")).toLowerCase().includes(w)));
     table.replaceChildren(h("div", { class: "row head" }, h("span", {}, count(rows.length, "entry", "entries")), shown.map(c => h("span", {}, c))), ...rows.map(r => langRow(r, g, shown, file)));
     if (!rows.length) table.append(h("p", { class: "dim" }, L.show === "changed" ? "Nothing has changed since the last export." : L.show === "missing" ? "Nothing is missing in " + L.code + "." : "No entry matches."));
-    table.querySelectorAll("textarea").forEach(tall);
+    tallAll(table);
   };
   const show = (k, text) => h("button", { "aria-pressed": String(L.show === k), onclick: act(async () => { L.show = L.show === k ? "all" : k; await draw(); }) }, text);
   const errors = g.langs.filter(l => l.error).map(l => h("div", { class: "note" }, l.error, " ", h("button", { class: "link", onclick: act(() => post("open", { lang: true, id: l.file })) }, "Open its folder")));
@@ -58,7 +58,7 @@ async function langPage() {
     show("changed", "Changed only"), shown.length > 1 ? show("missing", "Missing only") : null, h("button", { onclick: () => langDrawer("Add an entry", langEntry(g, shown, file)) }, "Add an entry"),
     h("span", { class: "grow" }), h("button", { onclick: act(() => post("open", { lang: true, id: file(L.code) })) }, "Open folder"), h("button", { onclick: act(() => langHistory(file(L.code))) }, "History"),
     h("button", { id: "lang-export", class: S.lang.changes ? "main" : "", onclick: act(exportNow) }, exportText())), langs, ...errors, table];
-  requestAnimationFrame(() => table.querySelectorAll("textarea").forEach(tall));
+  requestAnimationFrame(() => tallAll(table));
   fill();
   return out;
 }
@@ -71,11 +71,19 @@ function countChanges() {
   if (tab) tab.textContent = TABS.changes + (waiting() ? " (" + waiting() + ")" : "");
   if (b) { b.textContent = exportText(); b.className = waiting() ? "main" : ""; }
 }
+/* All at once: reading a height right after setting one makes the browser lay out the whole page again. */
+function tallAll(el) {
+  if (!el.isConnected) return;
+  const boxes = [...el.querySelectorAll("textarea")];
+  boxes.forEach(t => { t.style.height = "auto"; });
+  const heights = boxes.map(t => t.scrollHeight);
+  boxes.forEach((t, i) => { t.style.height = heights[i] + 2 + "px"; });
+}
 function tall(t) { t.style.height = "auto"; t.style.height = t.scrollHeight + 2 + "px"; }
 
 function langRow(row, g, shown, file) {
   const el = h("div", { class: "row" }), now = () => langGroup().rows.find(r => r.key === row.key) || { key: row.key, text: {}, over: {}, changed: {}, where: null };
-  const again = act(async () => { const n = langRow(now(), g, shown, file); el.replaceWith(n); n.querySelectorAll("textarea").forEach(tall); });
+  const again = act(async () => { const n = langRow(now(), g, shown, file); el.replaceWith(n); tallAll(n); });
   const info = h("div", { class: "key" });
   const about = () => {
     const r = now(), was = Object.keys(r.changed), gone = shown[0] in r.text && r.text[shown[0]] == null && shown.every(c => r.text[c] == null);

@@ -32,23 +32,31 @@ def read(path):
         return None
 
 
+KNOWN = {}      # (folder, commit) -> what git_blobs found; a commit never changes
+
+
 def git_blobs(repo, folder):
     """{file path: hash in the last commit} for the files under folder."""
+    from .release import head, root
+    at = (str(folder), head(repo))
+    if at in KNOWN:
+        return KNOWN[at]
     try:
         r = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", "--full-name", "HEAD", "--", str(folder)],
                            capture_output=True, timeout=60, **quiet_flags())
-        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True,
-                             timeout=60, **quiet_flags())
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    if r.returncode or top.returncode:
+    base = root(repo)
+    if r.returncode or not base:
         return {}
-    base = Path(top.stdout.decode("utf-8", "replace").strip())
     out = {}
     for line in r.stdout.split(b"\0"):
         if b"\t" in line:
             meta, name = line.split(b"\t", 1)
-            out[(base / name.decode("utf-8", "replace")).resolve()] = meta.split()[2].decode()
+            out[base / name.decode("utf-8", "replace")] = meta.split()[2].decode()
+    for old in [k for k in list(KNOWN) if k[0] == at[0]]:
+        KNOWN.pop(old, None)
+    KNOWN[at] = out
     return out
 
 
@@ -522,21 +530,27 @@ class Art:
         return written
 
     # ---- for git --------------------------------------------------------------------------------------------
-    def art_files(self, repo, texts=True):
-        """Every art and lang file under a repo that an export may have written, and the hash it was given."""
+    def art_files(self, repo, texts=True, known=None):
+        """Every art and lang file under a repo that an export may have written, and the hash it was given.
+        known: (targets(), lang.folders()), when asking for many repos."""
         repo = Path(repo).resolve()
-        out = self.lang.files(repo) if texts else {}
-        p, targets = self.profile, self.targets()
+        targets, lang = known or (self.targets(), None)
+        out = self.lang.files(repo, lang) if texts else {}
+        p = self.profile
         made = self.made_patterns(p)
+        inside = {}     # only the folders are looked up on disk: looking up every file takes long on Windows
+        for t, roots in targets.items():
+            for root, (folder, _) in roots.items():
+                folder = folder.resolve()
+                if folder == repo or repo in folder.parents:
+                    inside[t, root] = folder
         for a in self.state["assets"].values():
             for t, place in a["places"].items():
-                f = self.place(targets, t, place)
-                if f and repo in f.resolve().parents:
-                    out[f.resolve()] = a["put"].get(t)
-        for roots in targets.values():
-            for root, (folder, _) in roots.items():
-                if made and repo in folder.resolve().parents:
-                    for f in folder.rglob("*.png"):
-                        if any(fnmatch.fnmatchcase(root + "/" + f.relative_to(folder).as_posix(), m) for m in made):
-                            out[f.resolve()] = None
+                root, rel = place.split("/", 1)
+                if (t, root) in inside:
+                    out[inside[t, root] / rel] = a["put"].get(t)
+        for (_, root), folder in inside.items() if made else []:
+            for f in folder.rglob("*.png"):
+                if any(fnmatch.fnmatchcase(root + "/" + f.relative_to(folder).as_posix(), m) for m in made):
+                    out[f] = None
         return out

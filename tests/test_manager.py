@@ -56,9 +56,10 @@ class Quiet:
     since = lambda self, n: self.lines[n:]
     check = lambda self: None
 
-    def run(self, cmd, cwd, env=None, check=True):
+    def run(self, cmd, cwd, env=None, check=True, log=None):
         r = subprocess.run(cmd, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.lines += r.stdout.decode().splitlines()
+        for l in r.stdout.decode().splitlines():
+            (log or self.log)(l)
         if check and r.returncode:
             raise store.Problem("failed")
         return r.returncode
@@ -678,6 +679,42 @@ class ManagerTest(unittest.TestCase):
         with self.assertRaises(store.Problem):
             release.build(self.store, self.art, self.job)
         self.assertIn("cannot find symbol", self.job.report)
+
+    @unittest.skipIf(sys.platform == "win32", "uses a shell script as gradlew")
+    def test_builds_at_the_same_time(self):
+        store.write_json(self.store.dir / "settings.json", dict(self.store.settings(), builds_at_once=3))
+        busy = self.t / "busy"
+        busy.mkdir()
+        slow = GRADLEW.replace("mkdir -p", "touch %s/$$; ls %s | wc -l >> %s; sleep 0.6; rm %s/$$\nmkdir -p" % (busy, busy, self.t / "seen", busy), 1)
+        folders = [self.mod / v / l for v, l in (("1.20.1", "forge"), ("1.20.1", "fabric"), ("1.21.11", "neoforge"), ("1.21.11", "fabric"))]
+        for d in folders:
+            put(d / "gradlew", slow % "demo-1.2.0.jar")
+        clash = "if [ ! -f build/once ]; then mkdir -p build; touch build/once; echo 'Timeout waiting to lock x'; exit 1; fi\n"
+        put(folders[3] / "gradlew", (slow % "demo-1.2.0.jar").replace("#!/bin/sh\n", "#!/bin/sh\n" + clash))
+        job = server.Job(self.store, "build")
+        res = release.build(self.store, self.art, job)
+        self.assertEqual([r["ok"] for r in res], [True] * 4)
+        self.assertEqual(max(int(n) for n in (self.t / "seen").read_text().split()), 3)
+        self.assertIn("  trying this one again when the others are done", job.lines)
+        starts = [i for i, l in enumerate(job.lines) if l.startswith("== ")]     # the logs aren't mixed
+        for a, b in zip(starts, starts[1:] + [len(job.lines)]):
+            self.assertLessEqual(sum("java /" in l for l in job.lines[a:b]), 1)
+        put(folders[0] / "break", b"")
+        with self.assertRaises(store.Problem):
+            release.build(self.store, self.art, job)
+        self.assertIn("cannot find symbol", job.report)
+        self.assertIn("nothing changed", "\n".join(job.lines))
+        for d in folders:
+            put(d / "gradlew", "#!/bin/sh\necho $$ >> %s\nsleep 30\n" % (self.t / "pids"))
+        (folders[0] / "break").unlink()
+        stop = threading.Timer(1.5, job.cancel)
+        stop.start()
+        started = time.time()
+        with self.assertRaises(server.Stopped):
+            release.build(self.store, self.art, job)
+        self.assertLess(time.time() - started, 8)
+        self.assertEqual((len((self.t / "pids").read_text().split()), job.procs), (3, set()))
+        job.file.close()
 
     # ---- upload ----
     def test_ranges(self):

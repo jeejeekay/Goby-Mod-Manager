@@ -174,6 +174,11 @@ A version is only built if something that goes into its jar changed since the la
 jars it builds against, Java or the build settings. Otherwise the jar is kept, which the log says. Changing the other
 loader, a `.md` file or `.github` doesn't count. **Build every version again** builds all of them anyway.
 
+Several versions build at the same time: **Builds at the same time** in the Build step, for all mods (`builds_at_once` in
+`settings.json`; three unless the PC has fewer than 12 threads). With tests ticked it is one at a time. When a build fails, the
+ones already running are finished and no new ones start. One that may have failed only because of the others is tried again
+alone. The log ends with the total time.
+
 Builds run on your PC, newest Minecraft version first, and stop at the first failure. **Copy for chat** then copies a
 short report with the errors. Pushes carry `[skip ci]`, so GitHub Actions doesn't build every small change. Tick
 **Also build on GitHub** for the pushes that should be built there.

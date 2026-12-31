@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -598,6 +599,40 @@ def fingerprint(store, profile, repo, project, version, loader, major):
     return hashlib.sha1(json.dumps([sorted(use.items()), jars, major, profile.get("build_args"), profile.get("jar_name")]).encode()).hexdigest()
 
 
+STALE = re.compile(r"from cache|Could not load compiled classes|Corrupt|cache entry")
+SHARED = re.compile(r"waiting to lock|being used by another process|AccessDenied|Unable to delete|OutOfMemory|insufficient memory")
+
+
+def at_once(settings):
+    """How many builds run at the same time."""
+    return max(1, min(8, int(settings.get("builds_at_once") or min(3, max(1, (os.cpu_count() or 4) // 4)))))
+
+
+class Part:
+    """The log of one build. Several at once would be a jumble, so each goes to the job's log in one piece."""
+
+    def __init__(self, job, live):
+        self.job, self.live, self.lines = job, live, []
+
+    def log(self, line=""):
+        self.lines += str(line).split("\n")
+        if self.live:
+            self.job.log(line)
+
+    def mark(self):
+        return len(self.lines)
+
+    def since(self, n):
+        return self.lines[n:]
+
+    def run(self, *args, **kw):
+        return self.job.run(*args, log=self.log, **kw)
+
+    def close(self):
+        if not self.live:
+            self.job.log("\n".join(self.lines))
+
+
 def build(store, art, job, versions=None, loaders=None, tests=False, install=True, stop_early=True, rebuild=False):
     """Builds jars into the mod's jars folder. A failure leaves a report to paste into a chat. A version that didn't change
     since its jar was built keeps that jar, unless rebuild is set."""
@@ -613,7 +648,8 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
         todo.reverse()
     out = jars_dir(p)
     out.mkdir(parents=True, exist_ok=True)
-    results, failed = [], []
+    results, failed, again, work = {}, {}, [], []
+    lock, begun = threading.Lock(), time.time()
     built = read_json(art.dir / "built.json") or {}
 
     def look(item):
@@ -622,32 +658,57 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
             return fingerprint(store, p, repo, d, v, l, java_for(p, v, l))
         except (Problem, OSError):
             return ""       # the build itself says what is wrong
-    for (v, l, d, _), mark in zip(todo, each(todo, look)):
+
+    def fail(k, item, why, lines, started):
+        v, l, d, _ = item
+        results[k] = {"version": v, "loader": l, "ok": False, "why": why, "minutes": minutes(started)}
+        failed[k] = (v, l, d, why, lines)
+
+    for item, mark in zip(todo, each(todo, look)):
         job.check()
-        major, k = java_for(p, v, l), "%s/%s" % (v, l)
+        v, l, d, _ = item
+        k = "%s/%s" % (v, l)
         was = built.get(k, {})
-        if mark and not rebuild and was.get("mark") == mark and (was.get("tested") or not tests) and \
-                blob(read(out / was["jar"]) or b"", was["jar"]) == was["hash"]:
-            job.log("== %s %s: nothing changed, keeping %s" % (v, l, was["jar"]))
-            try:
-                if install:
-                    put_in_game(p, v, l, out / was["jar"], job)
-                results.append({"version": v, "loader": l, "ok": True, "jar": was["jar"], "kept": True, "minutes": 0})
-            except Problem as e:
-                job.log("  FAILED: %s" % e)
-                results.append({"version": v, "loader": l, "ok": False, "why": str(e), "minutes": 0})
-                failed.append((v, l, d, str(e), []))
-                if stop_early:
-                    break
+        if not (mark and not rebuild and was.get("mark") == mark and (was.get("tested") or not tests) and
+                blob(read(out / was["jar"]) or b"", was["jar"]) == was["hash"]):
+            work.append((k, item, mark))
             continue
+        job.log("== %s %s: nothing changed, keeping %s" % (v, l, was["jar"]))
+        results[k] = {"version": v, "loader": l, "ok": True, "jar": was["jar"], "kept": True, "minutes": 0}
+        try:
+            if install:
+                put_in_game(p, v, l, out / was["jar"], job)
+        except Problem as e:
+            job.log("  FAILED: %s" % e)
+            fail(k, item, str(e), [], time.time())
+            if stop_early:
+                work = []
+                break
+    several = 1 if tests else min(at_once(store.settings()), len(work))     # tests start games, which share a port
+    running, done = [], [0]
+
+    def show():
+        job.step = "build, %d of %d done%s" % (done[0], len(work), " (now %s)" % ", ".join(running) if running else "")
+
+    def one(entry, alone):
+        """Builds one jar. Not alone, a build that may have failed over something shared is put off until it is."""
+        k, item, mark = entry
+        v, l, d, _ = item
+        if job_over():
+            return
+        log = Part(job, live=alone)
+        major = java_for(p, v, l)
         jdk = find_jdk(major, store.settings())
-        job.log("== %s %s (Java %d)" % (v, l, major))
-        started, lines0 = time.time(), job.mark()
+        with lock:
+            running.append("%s %s" % (v, l))
+            show()
+        log.log("== %s %s (Java %d)" % (v, l, major))
+        started = time.time()
         try:
             if not jdk:
                 raise Problem("Java %d isn't installed (Windows: winget install EclipseAdoptium.Temurin.%d.JDK)"
                               % (major, major))
-            needed_jars(store, p, d, v, l, job)
+            needed_jars(store, p, d, v, l, log)
             env = dict(os.environ, JAVA_HOME=str(jdk))
             for f in (d / "build" / "libs").glob("*.jar"):
                 f.unlink()
@@ -655,16 +716,22 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
             if not tests:
                 for t in p.get("test_tasks_in_build", {}).get(l, []):
                     args = args + ["-x", t]
-            code = gradle(job, d, args, env)
-            text = "\n".join(job.since(lines0))
+            code = gradle(log, d, args, env)
+            text = "\n".join(log.lines)
             if code and args != plain and re.search(r"Task '[^']*' not found", text):
-                job.log("  this version doesn't have those tests")
-                args = plain
-                code = gradle(job, d, args, env)
-            if code and re.search(r"from cache|Could not load compiled classes|Corrupt|cache entry", text):
-                job.log("  Gradle's caches look stale: clearing them and trying once more")
+                log.log("  this version doesn't have those tests")
+                args, before = plain, log.mark()
+                code = gradle(log, d, args, env)
+                text = "\n".join(log.since(before))
+            if code and STALE.search(text) or code and not alone and SHARED.search(text):
+                if not alone:
+                    log.log("  trying this one again when the others are done")
+                    with lock:
+                        again.append(entry)
+                    return
+                log.log("  Gradle's caches look stale: clearing them and trying once more")
                 clear_caches(d)
-                code = gradle(job, d, args + ["--no-configuration-cache"], env)
+                code = gradle(log, d, args + ["--no-configuration-cache"], env)
             if code:
                 raise Problem("the build failed")
             made = [f for f in (d / "build" / "libs").glob("*.jar") if not NOT_THE_MOD.search(f.name)]
@@ -672,32 +739,54 @@ def build(store, art, job, versions=None, loaders=None, tests=False, install=Tru
                 raise Problem("the build made no jar")
             if tests:
                 for t in p.get("test_tasks", {}).get(l, []):
-                    job.log("  testing: %s" % t)
-                    if gradle(job, d, [t, "--console=plain", "--no-daemon"], env):
+                    log.log("  testing: %s" % t)
+                    if gradle(log, d, [t, "--console=plain", "--no-daemon"], env):
                         raise Problem("the test %s failed" % t)
             jar = max(made, key=lambda f: f.stat().st_size)
             name = jar_name(p, d, v, l, jar.name)
-            set_aside(out, name, v)
-            shutil.copyfile(str(jar), str(out / name))
-            job.log("  made %s" % name)
-            built[k] = {"mark": mark, "jar": name, "hash": blob(read(out / name), name), "tested": bool(tests)}
-            write_json(art.dir / "built.json", built)
-            if install:
-                put_in_game(p, v, l, out / name, job)
-            results.append({"version": v, "loader": l, "ok": True, "jar": name, "minutes": minutes(started)})
+            with lock:
+                set_aside(out, name, v)
+                shutil.copyfile(str(jar), str(out / name))
+                log.log("  made %s" % name)
+                built[k] = {"mark": mark, "jar": name, "hash": blob(read(out / name), name), "tested": bool(tests)}
+                write_json(art.dir / "built.json", built)
+                if install:
+                    put_in_game(p, v, l, out / name, log)
+                results[k] = {"version": v, "loader": l, "ok": True, "jar": name, "minutes": minutes(started)}
         except Problem as e:
-            job.log("  FAILED: %s" % e)
-            results.append({"version": v, "loader": l, "ok": False, "why": str(e), "minutes": minutes(started)})
-            failed.append((v, l, d, str(e), short_report(job.since(lines0))))
-            if stop_early:
-                break
-    job.results = results
-    kept = sum(bool(r.get("kept")) for r in results)
-    job.log("Jars: %d built, %d kept because nothing changed" % (sum(r["ok"] for r in results) - kept, kept))
+            log.log("  FAILED: %s" % e)
+            with lock:
+                fail(k, item, str(e), short_report(log.lines), started)
+        finally:
+            log.close()
+            with lock:
+                running.remove("%s %s" % (v, l))
+                done[0] += k in results
+                show()
+
+    def job_over():
+        job.check()
+        return bool(failed) and stop_early
+    if several > 1:
+        job.log("%d to build, %d at a time. Each one's log follows when it is done." % (len(work), several))
+        with ThreadPoolExecutor(several) as pool:
+            for f in [pool.submit(one, w, False) for w in work]:
+                f.result()
+        work_left = list(again)
+    else:
+        work_left = work
+    for w in work_left:
+        one(w, True)
+    job.check()
+    order = ["%s/%s" % (v, l) for v, l, _, _ in todo]
+    job.results = [results[k] for k in order if k in results]
+    kept = sum(bool(r.get("kept")) for r in job.results)
+    job.log("Jars: %d built, %d kept because nothing changed" % (sum(r["ok"] for r in job.results) - kept, kept) +
+            (", in %d min %02d s (%d at a time)" % (*divmod(int(time.time() - begun), 60), several) if work else ""))
     if failed:
-        job.report = report(p, failed, results, len(todo))
+        job.report = report(p, [failed[k] for k in order if k in failed], job.results, len(todo))
         raise Problem("%d of %d builds failed. The report for the chat is ready to copy." % (len(failed), len(todo)))
-    return results
+    return job.results
 
 
 def minutes(started):

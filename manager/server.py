@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import github, layout, models, publish, recordings, release, version
 from .art import Art, read
-from .store import REPO, Problem, Store, quiet_flags, write_bytes
+from .store import REPO, Problem, Store, quiet_flags, write_bytes, write_json
 
 PORT = int(os.environ.get("MOD_MANAGER_PORT", "8790"))
 WEB = REPO / "web"
@@ -32,7 +32,8 @@ class Job:
     def __init__(self, store, title):
         self.title, self.lines, self.state = title, [], "running"
         self.report, self.results, self.error, self.next = None, [], None, None
-        self.step, self.stop, self.proc = "", False, None
+        self.step, self.stop, self.procs = "", False, set()
+        self.lock = threading.Lock()
         name = re.sub(r"[^\w.-]+", "-", title)
         self.file = open(str(store.dir / "logs" / (time.strftime("%Y-%m-%d_%H%M%S_") + name + ".log")), "w",
                          encoding="utf-8", buffering=1 << 16)
@@ -43,9 +44,10 @@ class Job:
                 pass
 
     def log(self, line=""):
-        for l in str(line).split("\n"):
-            self.lines.append(l)
-            self.file.write(l + "\n")
+        with self.lock:
+            for l in str(line).split("\n"):
+                self.lines.append(l)
+                self.file.write(l + "\n")
 
     def mark(self):
         return len(self.lines)
@@ -57,15 +59,21 @@ class Job:
         if self.stop:
             raise Stopped("Stopped")
 
-    def run(self, cmd, cwd, env=None, check=True):
+    def run(self, cmd, cwd, env=None, check=True, log=None):
+        """Runs a program and logs what it says. Several may run at once."""
         self.check()
         extra = quiet_flags() if sys.platform == "win32" else {"start_new_session": True}
-        self.proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, **extra)
-        for raw in self.proc.stdout:
-            self.log("    " + raw.decode("utf-8", "replace").rstrip())
-        code = self.proc.wait()
-        self.proc = None
+        proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, **extra)
+        with self.lock:
+            self.procs.add(proc)
+        if self.stop:       # Stop was pressed while it started
+            self.kill(proc)
+        for raw in proc.stdout:
+            (log or self.log)("    " + raw.decode("utf-8", "replace").rstrip())
+        code = proc.wait()
+        with self.lock:
+            self.procs.discard(proc)
         self.check()
         if check and code:
             raise Problem("%s failed (%d)" % (Path(cmd[0]).name, code))
@@ -73,16 +81,21 @@ class Job:
 
     def cancel(self):
         self.stop = True
-        p = self.proc
-        if p:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, **quiet_flags())
-            else:
-                import signal
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+        with self.lock:
+            procs = list(self.procs)
+        for p in procs:
+            self.kill(p)
+
+    @staticmethod
+    def kill(p):
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, **quiet_flags())
+        else:
+            import signal
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
 
     def view(self, since):
         return {"title": self.title, "state": self.state, "step": self.step, "error": self.error, "next": self.next,
@@ -163,6 +176,7 @@ class App:
         return {"key": k, "profile": p, "imported": a.state["imported"], "builds": builds,
                 "changelog": publish.changelog(p) if Path(p["path"]).is_dir() else "",
                 "recordings": recordings.listing(p, self.store.mods_dir / k / "recordings"),
+                "at_once": release.at_once(self.store.settings()),
                 "has_tests": bool(p.get("test_tasks") or p.get("test_tasks_in_build"))}
 
     def get_assets(self, q):
@@ -304,6 +318,11 @@ class App:
         else:
             raise Problem("?")
         return {"ok": True}
+
+    def post_at_once(self, b):
+        """How many builds run at the same time, for every mod."""
+        write_json(self.store.dir / "settings.json", dict(self.store.settings(), builds_at_once=max(1, min(8, int(b["n"])))))
+        return {"at_once": release.at_once(self.store.settings())}
 
     def post_split(self, b):
         self.art(b["mod"]).split(b["id"], b["name"])

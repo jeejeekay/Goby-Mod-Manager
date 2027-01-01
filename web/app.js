@@ -73,7 +73,7 @@ async function pick(key, tab) {
 }
 
 // ---- pages -----------------------------------------------------------------------------------------------------
-const TABS = { sprites: "Sprites", lang: "Languages", moves: "Moves", changes: "Changes", release: "Release", settings: "Settings" };
+const TABS = { sprites: "Sprites", lang: "Languages", moves: "Moves", changes: "Changes", release: "Release", uploads: "Uploads", settings: "Settings" };
 let drawing = 0;
 async function draw() {
   const m = $("main"), mine = ++drawing;
@@ -92,7 +92,7 @@ async function draw() {
   const wait = m.dataset.tab === S.key + S.tab ? 0 : setTimeout(() => { if (mine === drawing) m.replaceChildren(head, h("p", { class: "dim" }, "Loading\u2026")); }, 150);
   let body;
   try { body = !S.mod.imported && ["sprites", "lang", "changes"].includes(S.tab) ? importPage()
-    : await { sprites: spritesPage, lang: langPage, moves: movesPage, changes: changesPage, release: releasePage, settings: settingsPage }[S.tab](); } finally { clearTimeout(wait); }
+    : await { sprites: spritesPage, lang: langPage, moves: movesPage, changes: changesPage, release: releasePage, uploads: uploadsPage, settings: settingsPage }[S.tab](); } finally { clearTimeout(wait); }
   if (mine !== drawing) return;
   m.dataset.tab = S.key + S.tab;
   m.replaceChildren(...[head, stale, ...[body].flat(3)].filter(Boolean));
@@ -326,7 +326,7 @@ async function releasePage() {
           r.rows.map(x => h("tr", {}, h("td", {}, x.label), h("td", {}, x.art.length), h("td", {}, x.code.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.new.map(f => h("div", { class: "mono" }, f))), h("td", {}, x.refused.map(f => h("div", { class: "mono" }, f)))))));
       }) }, "See what would go")), what,
     step("upload", "6. Upload", "Make the upload plan for Modrinth and CurseForge. Nothing goes up until you've seen it and pressed Upload.",
-      Object.keys(SITES).filter(x => (S.mod.profile.upload || {})[x]).map(keyBox), log,
+      Object.keys(SITES).filter(x => (S.mod.profile.upload || {})[x]).map(keyBox), log, lastUpload(log),
       h("span", { class: "dim" }, "Keys are only kept until you close the manager. A Modrinth key needs Read projects, Read versions and Create versions.")))];
 }
 

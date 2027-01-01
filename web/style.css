@@ -89,6 +89,9 @@ button[aria-pressed=true]:hover:not(:disabled) { background: var(--accent); filt
 .less { font-size: 13px; opacity: .75; } .field { display: grid; gap: 4px; margin-bottom: 12px; } .old.text { grid-template-columns: 1fr auto; }
 .wording { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) minmax(0, 3fr) auto; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; white-space: pre-wrap; overflow-wrap: anywhere; } .wording .bar { margin: 0; }
 
+.update { border-top: 1px solid var(--line); padding: 16px 0; max-width: 900px; } .update h2 { margin: 0; } .update .bar { margin: 0 0 6px; }
+.notes { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 10px; } .update table { margin-top: 8px; } .last { margin: 8px 0 0; } .last .notes { margin: 2px 0 0; color: var(--dim); }
+
 .steps { display: grid; gap: 8px; max-width: 820px; }
 .step { display: grid; grid-template-columns: 22px 1fr; gap: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
 .step > input { margin-top: 4px; width: 16px; height: 16px; } .step strong { display: block; }

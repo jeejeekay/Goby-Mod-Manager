@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import github, layout, models, publish, recordings, release, version
+from . import github, layout, models, publish, recordings, release, uploads, version
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes, write_json
 
@@ -217,6 +217,10 @@ class App:
     def get_models(self, q):
         return models.views(self.art(q["mod"]), self.store.settings(), q["id"])
 
+    def get_uploads(self, q):
+        """What was uploaded before. With quick: only what is already known here."""
+        return uploads.view(self.store.mod_dir(q["mod"]), self.store.profile(q["mod"]), not q.get("quick"))
+
     def get_version(self, q):
         return version.view(self.art(q["mod"]))
 
@@ -383,7 +387,8 @@ class App:
         sites = [s for s in ("modrinth", "curseforge") if s in b["sites"] and p.get("upload", {}).get(s)]
         if not sites:
             raise Problem("Tick at least one site")
-        return self.start("%s: upload" % p["name"], lambda job: publish.upload(p, plan, job, sites, b.get("channel", "release")))
+        return self.start("%s: upload" % p["name"], lambda job: publish.upload(p, plan, job, sites, b.get("channel", "release"),
+                                                                                lambda *x: uploads.record(self.store.mod_dir(k), *x)))
 
     def post_cancel(self, b):
         if self.job and self.job.state == "running":

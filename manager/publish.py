@@ -249,8 +249,9 @@ def multipart(json_name, value, path):
     return out.getvalue(), "multipart/form-data; boundary=" + b
 
 
-def upload(profile, the_plan, job, sites, channel="release"):
-    """Carries out a plan the person has seen. Stops at the first refusal; running again goes on from there."""
+def upload(profile, the_plan, job, sites, channel="release", record=lambda *_: None):
+    """Carries out a plan the person has seen. Stops at the first refusal; running again goes on from there.
+    record(site, job, notes, channel) is called for every file that went up."""
     up, folder = the_plan["projects"], jars_dir(profile)
     if channel not in ("release", "beta", "alpha"):
         raise Problem("Unknown release type")
@@ -290,6 +291,7 @@ def upload(profile, the_plan, job, sites, channel="release"):
                 "status": "listed", "file_parts": ["file"], "primary_file": "file"}, f)
             call(MODRINTH + "/version", {"Authorization": key("modrinth")}, body, kind)
             j["modrinth"] = False
+            record("modrinth", j, text, channel)
             job.log("Modrinth: %s" % j["file"])
             count += 1
             time.sleep(1)
@@ -315,6 +317,7 @@ def upload(profile, the_plan, job, sites, channel="release"):
             with open(str(folder / ".uploaded-curseforge.txt"), "a", encoding="utf-8", newline="\n") as log:
                 log.write(j["file"] + "\n")
             j["curseforge"] = False
+            record("curseforge", j, text, channel)
             job.log("CurseForge: %s" % j["file"])
             count += 1
             time.sleep(1)

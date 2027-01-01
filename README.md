@@ -168,6 +168,15 @@ and shows where the versions don't have the same number now. **Versions** at the
 Only that line changes. A number lower than one that is already committed is refused. Counting goes on from the last
 commit, so running the steps again after a failed build doesn't skip a number.
 
+## Earlier uploads
+
+The **Uploads** tab lists every mod version that went up before, newest first: the notes, the date, and which files went to
+which site. The Upload step shows the last one below the new notes, and says so if they are still the old notes.
+
+Modrinth is asked for its versions, also ones that weren't uploaded from here (a project that isn't public needs the key).
+CurseForge has no way to ask with an upload key, so for that site it shows what was sent from this PC: with date and notes
+since the manager keeps them (`uploads.json` in the mod's data folder), and only names before that.
+
 ## Builds and GitHub
 
 A version is only built if something that goes into its jar changed since the last one: its files (committed or not), the

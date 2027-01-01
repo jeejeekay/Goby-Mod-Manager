@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import github, lang, layout, models, pixels, publish, recordings, release, server, store, version  # noqa: E402
+from manager import github, lang, layout, models, pixels, publish, recordings, release, server, store, uploads, version  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -717,6 +717,28 @@ class ManagerTest(unittest.TestCase):
         job.file.close()
 
     # ---- upload ----
+    def test_earlier_uploads(self):
+        p = dict(self.profile, upload={"modrinth": "demo-mod", "curseforge": "12"})
+        put(self.mod / "jars/.uploaded-curseforge.txt", "demo-forge-mc1.20.1-1.9.0.jar\ndemo-fabric-mc1.20.1-1.10.0.jar\n")
+        found = [{"version_number": "1.10.0", "changelog": n, "date_published": "2026-01-0%dT10:00:00.123Z" % i, "downloads": 5, "loaders": [l],
+                  "game_versions": [v], "version_type": "beta", "files": [{"filename": "demo-%s-mc%s-1.10.0.jar" % (l, v)}]}
+                 for i, n, l, v in ((3, "- New", "fabric", "1.20.1"), (4, "- New", "forge", "1.20.1"), (5, "- New, and a fix", "fabric", "1.9.4"))]
+        with mock.patch.object(publish, "modrinth", lambda path: found):
+            r = uploads.view(self.art.dir, p)
+        new, old = r["updates"]
+        self.assertEqual((new["version"], new["downloads"], new["channels"], old["version"], old["notes"], old["when"]), ("1.10.0", 15, ["beta"], "1.9.0", [], None))
+        self.assertEqual([(n["text"], len(n["files"])) for n in new["notes"]], [("- New, and a fix", 1), ("- New", 2)])
+        self.assertEqual([(f["minecraft"], f["loader"], sorted(f["sites"])) for f in new["files"]],
+                         [("1.9.4", "fabric", ["modrinth"]), ("1.20.1", "fabric", ["curseforge", "modrinth"]), ("1.20.1", "forge", ["modrinth"])])
+        uploads.record(self.art.dir, "curseforge", {"file": "demo-forge-mc1.20.1-1.11.0.jar", "version": "1.11.0", "loader": "forge"}, "- Third", "release")
+
+        def refuse(path):
+            raise publish.Refused(404, "no")
+        with mock.patch.object(publish, "modrinth", refuse):
+            r = uploads.view(self.art.dir, p)
+        self.assertIn("with a key", r["problem"])
+        self.assertEqual([(u["version"], [n["text"] for n in u["notes"]][-1:]) for u in r["updates"]], [("1.11.0", ["- Third"]), ("1.10.0", ["- New"]), ("1.9.0", [])])
+
     def test_ranges(self):
         for v, spec, ok in (("1.19.2", ">=1.19 <1.19.3", True), ("1.19.3", ">=1.19 <1.19.3", False), ("1.21.4", "~1.21.4", True),
                             ("1.22", "~1.21.4", False), ("1.20.6", "1.20.x", True), ("1.2", "1.20.x", False)):

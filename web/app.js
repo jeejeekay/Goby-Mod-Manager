@@ -59,8 +59,11 @@ function drawSide() {
     ...S.mods.map(m => h("button", { class: "mod", "aria-current": String(m.key === S.key), onclick: act(() => pick(m.key)) },
       h("span", {}, m.name, m.found ? null : h("span", { class: "bad" }, " (folder not found)")),
       m.changes ? h("span", { class: "count", title: count(m.changes, "change") + ", not exported" }, m.changes) : null)),
-    h("button", { class: "add", onclick: () => { S.key = null; S.mod = null; drawSide(); draw(); } }, "Add a mod folder"));
+    h("button", { class: "add", onclick: act(() => leave(null)) }, "Add a mod folder"),
+    S.mods.length ? h("button", { class: "add", "aria-current": String(!S.key && S.page === "licenses"), onclick: act(() => leave("licenses")) }, "Licenses") : "");
 }
+/* To a page that isn't about one mod. */
+async function leave(page) { S.key = null; S.mod = null; S.page = page; $("drawer").hidden = true; drawSide(); await draw(); }
 async function pick(key, tab) {
   S.key = key; S.tab = tab || S.tab; S.filter = ""; S.only = false;
   localStorage.setItem("mod", key);
@@ -79,7 +82,13 @@ async function draw() {
   const m = $("main"), mine = ++drawing;
   await L.saving;
   if (mine !== drawing) return;          // another tab was clicked meanwhile
-  if (!S.key) return m.replaceChildren(...addPage());
+  if (!S.key) {
+    if (S.page !== "licenses") return m.replaceChildren(...addPage());
+    m.dataset.tab = "";
+    m.replaceChildren(h("h1", {}, "Licenses"), h("p", { class: "dim" }, "Asking Modrinth\u2026"));
+    const page = await licensesPage();
+    return mine === drawing ? m.replaceChildren(...page) : undefined;
+  }
   const has = S.mod.recordings && S.mod.recordings.length;                      // moves only show up for mods that recorded some
   if (S.tab === "moves" && !has) S.tab = "sprites";
   const head = h("div", { class: "top" }, h("h1", {}, S.mod.profile.name),
@@ -351,12 +360,12 @@ function versionPicker(v) {
 }
 
 const SITES = { modrinth: "Modrinth", curseforge: "CurseForge" };
-function keyBox(site) {
+function keyBox(site, then) {
   const box = h("span", { class: "bar" });
   const fill = open => box.replaceChildren(...(S.keys[site] && !open
     ? [h("span", { class: "good" }, SITES[site] + " key is set"), h("button", { class: "link", onclick: () => fill(true) }, "Change")]
     : [h("input", { type: "password", placeholder: SITES[site] + " key", size: 30, "aria-label": SITES[site] + " key", autocomplete: "off",
-      onchange: act(async e => { await post("key", { site, value: e.target.value }); await loadMods(); fill(); toast(S.keys[site] ? "Key set until you close the manager" : "Key removed"); }) })]));
+      onchange: act(async e => { await post("key", { site, value: e.target.value }); await loadMods(); fill(); if (typeof then === "function") await then(); toast(S.keys[site] ? "Key set until you close the manager" : "Key removed"); }) })]));
   fill();
   return box;
 }
@@ -396,7 +405,7 @@ async function pollJob() {
   if (S.job && j.count < S.lines.length) S.lines = [];
   S.lines.push(...j.lines); S.job = j;
   drawJob();
-  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; if (j.state === "done" && rel.steps.version) { rel.steps.version = false; rel.number = ""; } await pick(S.key, t); S.rel = rel; if (S.pulled) { S.pulled = false; S.hub = ["newer", "both", "arrived"].find(k => k === "arrived" ? S.github.arrived.length : hubRows(k).length) || null; } await draw(); } if (j.next) showPlan(); }
+  if (j.state !== "running" && was === "running") { await loadMods(); if (S.key) { const t = S.tab; const rel = S.rel; if (j.state === "done" && rel.steps.version) { rel.steps.version = false; rel.number = ""; } await pick(S.key, t); S.rel = rel; if (S.pulled) { S.pulled = false; S.hub = ["newer", "both", "arrived"].find(k => k === "arrived" ? S.github.arrived.length : hubRows(k).length) || null; } await draw(); } else if (S.page) await draw(); if (j.next) showPlan(); }
 }
 function showPlan() { $("main").replaceChildren(h("div", { class: "top" }, h("h1", {}, S.mods.find(m => m.key === S.job.next.mod).name), h("button", { onclick: act(draw) }, "Back")), planView(S.job.next)); }
 function drawJob() {

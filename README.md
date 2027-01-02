@@ -155,6 +155,7 @@ The page only answers this PC, and only requests made by the page itself.
 | `preview` | Shapes for textures whose shape is in code (see above) |
 | `recordings` | Folder with recorded moves, if not `tools/recordings` (see above) |
 | `shine` | Animation frames made from a sprite when it is exported (see `shine` in `manager/pixels.py`) |
+| `license_link` | Where the text of the license is, if not the `LICENSE` file on GitHub |
 | `upload` | `{"modrinth": "id", "curseforge": "id", "pages": {"helper": "helper-mod"}}`. `pages` gives the page of each required mod. The Modrinth id can also be the short name or link of the page. Drafts and projects in review are only found with a key that may read projects and versions |
 
 `settings.json` in the data folder: `order` (mod order in the list) and `java_folders` (more places to look for JDKs) and
@@ -176,6 +177,15 @@ which site. The Upload step shows the last one below the new notes, and says so 
 Modrinth is asked for its versions, also ones that weren't uploaded from here (a project that isn't public needs the key).
 CurseForge has no way to ask with an upload key, so for that site it shows what was sent from this PC: with date and notes
 since the manager keeps them (`uploads.json` in the mod's data folder), and only names before that.
+
+## Licenses
+
+**Licenses**, at the bottom of the list of mods, shows the license of every mod on Modrinth and changes it there, for all ticked
+mods at once. Give the id of a standard license (`MIT`) or any name of your own. A name of your own links to the `LICENSE`
+file on the mod's GitHub page (or to `license_link` in its `mod.json`), and is only sent if that link opens without signing in.
+The key needs **Write projects**. CurseForge can't be changed from outside, so for that site there is a button that copies the text.
+
+The license inside the jars comes from the mod's own files and changes with the next build.
 
 ## Builds and GitHub
 

@@ -32,13 +32,13 @@ class Refused(Problem):
         self.code = code
 
 
-def call(url, headers=None, body=None, kind=None):
+def call(url, headers=None, body=None, kind=None, method=None):
     h = {"User-Agent": AGENT}
     h.update(headers or {})
     if kind:
         h["Content-Type"] = kind
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h), timeout=300) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h, method=method), timeout=300) as r:
             return json.loads(r.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")[:500]

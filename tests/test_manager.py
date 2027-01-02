@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from manager import github, lang, layout, models, pixels, publish, recordings, release, server, store, uploads, version  # noqa: E402
+from manager import github, lang, layout, licenses, models, pixels, publish, recordings, release, server, store, uploads, version  # noqa: E402
 from manager.art import Art  # noqa: E402
 
 RES = "src/main/resources/"
@@ -820,6 +820,58 @@ class ManagerTest(unittest.TestCase):
             up["curseforge"] = "my-mod"
             with self.assertRaises(store.Problem):
                 publish.plan(self.profile)
+        finally:
+            web.shutdown()
+            web.server_close()
+            publish.KEYS.clear()
+
+    # ---- licenses ----
+    def test_licenses_on_modrinth(self):
+        self.assertEqual(licenses.spdx(" MIT "), "MIT")
+        self.assertEqual(licenses.spdx("MIT Code, All Rights Reserved Assets"), "LicenseRef-MIT-Code-All-Rights-Reserved-Assets")
+        for bad in ("", "  ", "???"):
+            with self.assertRaises(store.Problem):
+                licenses.spdx(bad)
+        sent, key = [], "m" * 30
+
+        class Site(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                ok = self.path in ("/project/PROJ", "/LICENSE")
+                self.send_response(200 if ok else 404)
+                self.end_headers()
+                self.wfile.write(b'{"license": {"id": "MIT", "name": "MIT License", "url": null}}' if ok else b"{}")
+
+            def do_PATCH(self):
+                sent.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())))
+                self.send_response(204 if self.headers.get("Authorization") == key else 401)
+                self.end_headers()
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        publish.MODRINTH = base = "http://127.0.0.1:%d" % web.server_port
+        try:
+            self.assertEqual(licenses.view(self.store)["mods"][0]["now"], None)
+            self.profile.update(upload={"modrinth": "PROJ"}, license_link=base + "/nothing")
+            self.store.save_profile("Demo", self.profile)
+            self.store.save_profile("Other", {"name": "Other", "path": str(self.mod)})
+            self.assertEqual(licenses.view(self.store)["mods"][0]["now"]["id"], "MIT")
+            publish.set_key("modrinth", key)
+            with self.assertRaises(store.Problem):       # a link that nobody can open is not sent
+                licenses.change(self.store, self.job, "My Terms", ["Demo"])
+            self.assertEqual(sent, [])
+            self.profile["license_link"] = base + "/LICENSE"
+            self.store.save_profile("Demo", self.profile)
+            with self.assertRaises(store.Problem):       # one without a project doesn't hold up the others
+                licenses.change(self.store, self.job, "My Terms", ["Other", "Demo"])
+            self.assertEqual(sent, [("/project/PROJ", {"license_id": "LicenseRef-My-Terms", "license_url": base + "/LICENSE"})])
+            licenses.change(self.store, self.job, "MIT", ["Demo"])
+            self.assertEqual(sent[-1][1], {"license_id": "MIT", "license_url": None})
+            self.assertEqual(self.store.settings()["license"], "MIT")
+            publish.set_key("modrinth", "x" * 30)
+            with self.assertRaises(store.Problem):
+                licenses.change(self.store, self.job, "MIT", ["Demo"])
         finally:
             web.shutdown()
             web.server_close()

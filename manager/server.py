@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import github, layout, models, publish, recordings, release, uploads, version
+from . import github, layout, licenses, models, publish, recordings, release, uploads, version
 from .art import Art, read
 from .store import REPO, Problem, Store, quiet_flags, write_bytes, write_json
 
@@ -221,6 +221,9 @@ class App:
         """What was uploaded before. With quick: only what is already known here."""
         return uploads.view(self.store.mod_dir(q["mod"]), self.store.profile(q["mod"]), not q.get("quick"))
 
+    def get_licenses(self, q):
+        return licenses.view(self.store)
+
     def get_version(self, q):
         return version.view(self.art(q["mod"]))
 
@@ -389,6 +392,15 @@ class App:
             raise Problem("Tick at least one site")
         return self.start("%s: upload" % p["name"], lambda job: publish.upload(p, plan, job, sites, b.get("channel", "release"),
                                                                                 lambda *x: uploads.record(self.store.mod_dir(k), *x)))
+
+    def post_license(self, b):
+        """Changes the license that the ticked mods show on Modrinth."""
+        licenses.spdx(b["name"])
+        if not b["mods"]:
+            raise Problem("Tick at least one mod")
+        if not publish.key("modrinth"):
+            raise Problem("Set the Modrinth key first")
+        return self.start("Licenses on Modrinth", lambda job: licenses.change(self.store, job, b["name"], b["mods"]))
 
     def post_cancel(self, b):
         if self.job and self.job.state == "running":

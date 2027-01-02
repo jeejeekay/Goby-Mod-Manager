@@ -39,7 +39,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 #side .mod:hover { background: var(--hover); }
 #side .mod[aria-current=true] { background: var(--hover); font-weight: 600; box-shadow: inset 3px 0 var(--accent); }
 #side .count { background: var(--accent); color: var(--on-accent); border-radius: 9px; padding: 0 7px; font-size: 13px; align-self: center; }
-#side .add { margin-top: 12px; }
+#side .add { margin-top: 12px; display: block; width: 100%; } #side .add + .add { margin-top: 6px; } #side .add[aria-current=true] { background: var(--hover); font-weight: 600; }
 #main { overflow-y: auto; padding: 20px 26px 60px; min-width: 0; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 24px; margin-bottom: 14px; }
 .tabs { display: flex; gap: 2px; }
@@ -99,6 +99,7 @@ button[aria-pressed=true]:hover:not(:disabled) { background: var(--accent); filt
 .step .in input[type=text] { flex: 1 1 320px; }
 .step .now { flex: 1 0 100%; } .step .now strong, .picks strong { display: inline; } .picks { display: flex; flex-wrap: wrap; gap: 8px; } .picks button { padding: 4px 10px; } .step .in .picks input[type=text] { flex: 0 0 110px; width: 110px; }
 label.tick { display: inline-flex; gap: 6px; align-items: center; }
+.after { margin-top: 14px; } a { color: var(--accent); }
 table { border-collapse: collapse; width: 100%; } th { text-align: left; font-weight: 600; color: var(--dim); }
 td, th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .fields { display: grid; grid-template-columns: 170px minmax(0, 560px); gap: 8px 14px; align-items: center; }
@@ -128,4 +129,4 @@ td, th { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical
 #toast.on { opacity: 1; }
 @media (max-width: 800px) { body { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; } #side { grid-row: auto; flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .player { grid-template-columns: 1fr; } .moves { flex-direction: row; max-height: none; overflow-x: auto; } .moves button { white-space: nowrap; }
-  #side .title { display: none; } #side .mod { width: auto; white-space: nowrap; } #side .add { margin: 0; white-space: nowrap; } #job { grid-column: 1; } #main { padding: 16px; } .change { grid-template-columns: 72px 16px 72px 1fr; } .texts .row, .wording { grid-template-columns: 1fr; } .texts .do { opacity: 1; position: static; padding: 0; } .change .pic { width: 72px; height: 72px; } .fields { grid-template-columns: 1fr; } }
+  #side .title { display: none; } #side .mod { width: auto; white-space: nowrap; } #side .add, #side .add + .add { margin: 0; white-space: nowrap; width: auto; } #job { grid-column: 1; } #main { padding: 16px; } .change { grid-template-columns: 72px 16px 72px 1fr; } .texts .row, .wording { grid-template-columns: 1fr; } .texts .do { opacity: 1; position: static; padding: 0; } .change .pic { width: 72px; height: 72px; } .fields { grid-template-columns: 1fr; } }
